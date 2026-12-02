@@ -244,3 +244,105 @@ def generate_mandi_prices_dataset(seed: int = 42, days: int = 180) -> Path:
 
 
 # Botanical color & lesion specification for PlantVillage-compatible calibration specimens
+LEAF_CLASSES = [
+    ("Rice", "Healthy", (56, 138, 52), None, 0),
+    ("Rice", "Leaf_Blast", (78, 132, 54), (118, 78, 42), 14),
+    ("Rice", "Brown_Spot", (88, 130, 50), (96, 56, 28), 22),
+    ("Tomato", "Healthy", (46, 146, 48), None, 0),
+    ("Tomato", "Early_Blight", (72, 128, 48), (82, 52, 26), 16),
+    ("Tomato", "Bacterial_Spot", (68, 134, 52), (55, 42, 25), 26),
+    ("Cotton", "Healthy", (50, 142, 56), None, 0),
+    ("Cotton", "Leaf_Blight", (85, 125, 52), (132, 88, 38), 18),
+]
+
+
+def _render_botanical_leaf_specimen(
+    rng: np.random.Generator,
+    base_rgb: tuple[int, int, int],
+    lesion_rgb: tuple[int, int, int] | None,
+    lesion_count: int,
+    size: int = 128,
+) -> Image.Image:
+    # Soil/neutral background with realistic variance
+    bg = np.zeros((size, size, 3), dtype=np.uint8)
+    bg[:, :, 0] = rng.integers(185, 215, size=(size, size))
+    bg[:, :, 1] = rng.integers(180, 210, size=(size, size))
+    bg[:, :, 2] = rng.integers(168, 198, size=(size, size))
+    img = Image.fromarray(bg, mode="RGB")
+    draw = ImageDraw.Draw(img)
+
+    # Leaf silhouette mask (elliptical botanical blade + midrib)
+    cx, cy = size // 2 + int(rng.integers(-6, 7)), size // 2 + int(rng.integers(-6, 7))
+    rx, ry = int(size * rng.uniform(0.28, 0.34)), int(size * rng.uniform(0.38, 0.43))
+    r_j = tuple(int(np.clip(c + rng.integers(-14, 15), 20, 230)) for c in base_rgb)
+    draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=r_j)
+
+    # Midrib vein
+    vein_col = tuple(min(255, c + 28) for c in r_j)
+    draw.line([(cx, cy - ry + 4), (cx, cy + ry - 4)], fill=vein_col, width=2)
+    for dy in range(-ry + 18, ry - 12, 16):
+        span = int(rx * 0.72 * (1 - abs(dy) / (ry + 1)))
+        draw.line([(cx, cy + dy), (cx - span, cy + dy - 8)], fill=vein_col, width=1)
+        draw.line([(cx, cy + dy), (cx + span, cy + dy - 8)], fill=vein_col, width=1)
+
+    # Pathological lesions if diseased
+    if lesion_rgb is not None and lesion_count > 0:
+        for _ in range(lesion_count):
+            angle = rng.uniform(0, 2 * math.pi)
+            dist = rng.uniform(0.05, 0.75)
+            lx = int(cx + math.cos(angle) * rx * dist)
+            ly = int(cy + math.sin(angle) * ry * dist)
+            lrx = int(rng.integers(3, 10))
+            lry = int(rng.integers(3, 9))
+            # Chlorotic yellow halo
+            halo = (min(255, lesion_rgb[0] + 75), min(255, lesion_rgb[1] + 95), 40)
+            draw.ellipse([lx - lrx - 2, ly - lry - 2, lx + lrx + 2, ly + lry + 2], fill=halo)
+            l_col = tuple(int(np.clip(c + rng.integers(-12, 13), 15, 220)) for c in lesion_rgb)
+            draw.ellipse([lx - lrx, ly - lry, lx + lrx, ly + lry], fill=l_col)
+
+    img = img.filter(ImageFilter.GaussianBlur(radius=0.6))
+    return img
+
+
+def generate_plant_disease_calibration_dataset(seed: int = 42, per_class: int = 40) -> Path:
+    rng = np.random.default_rng(seed)
+    LEAF_DIR.mkdir(parents=True, exist_ok=True)
+    meta_rows = []
+    for crop, disease, base_rgb, lesion_rgb, l_count in LEAF_CLASSES:
+        cls_name = f"{crop}___{disease}"
+        cls_dir = LEAF_DIR / cls_name
+        cls_dir.mkdir(parents=True, exist_ok=True)
+        for idx in range(per_class):
+            img = _render_botanical_leaf_specimen(rng, base_rgb, lesion_rgb, l_count)
+            fpath = cls_dir / f"specimen_{idx:03d}.png"
+            img.save(fpath)
+            meta_rows.append({
+                "class_name": cls_name,
+                "crop": crop,
+                "condition": disease,
+                "is_healthy": int(disease == "Healthy"),
+                "relative_path": str(fpath.relative_to(BASE_DIR)),
+            })
+    meta_df = pd.DataFrame(meta_rows)
+    out = BASE_DIR / "plant_disease_metadata.csv"
+    meta_df.to_csv(out, index=False)
+    return out
+
+
+def prepare_all() -> dict[str, str]:
+    c_path = generate_crop_recommendation_dataset()
+    y_path = generate_crop_yield_dataset()
+    m_path = generate_mandi_prices_dataset()
+    d_path = generate_plant_disease_calibration_dataset()
+    return {
+        "crop_recommendation": str(c_path),
+        "crop_yield": str(y_path),
+        "mandi_prices": str(m_path),
+        "plant_disease": str(d_path),
+    }
+
+
+if __name__ == "__main__":
+    results = prepare_all()
+    for k, v in results.items():
+        print(f"Prepared {k}: {v}")
