@@ -118,4 +118,61 @@ def train_yield_prediction(dataset_path: Path | None = None, version: str = "v1.
             best_name = name
             best_model = model
 
-    return {'selected_model': best_name, 'model_comparison': comparison}
+    # Per-crop relative residual std for realistic confidence intervals across different crop scales
+    best_preds = best_model.predict(X_test)
+    test_eval = pd.DataFrame({"crop": X_test["crop"].values, "y_true": y_test.values, "y_pred": best_preds})
+    crop_rel_std: dict[str, float] = {}
+    for crop_name, grp in test_eval.groupby("crop"):
+        rel_err = (grp["y_true"] - grp["y_pred"]) / np.maximum(grp["y_pred"], 0.25)
+        crop_rel_std[str(crop_name)] = round(float(max(0.05, np.std(rel_err))), 4)
+
+    # Feature importance from RandomForest
+    prep_fitted = rf_pipe.named_steps["prep"]
+    feat_names = list(NUMERIC_FEATURES) + list(
+        prep_fitted.named_transformers_["cat"].get_feature_names_out(CATEGORICAL_FEATURES)
+    )
+    imps = rf_pipe.named_steps["reg"].feature_importances_
+    feature_importance = sorted(
+        [{"feature": f, "importance": round(float(i), 4)} for f, i in zip(feat_names, imps)],
+        key=lambda x: x["importance"],
+        reverse=True,
+    )[:12]
+
+    artifact = {
+        "model": best_model,
+        "numeric_features": NUMERIC_FEATURES,
+        "categorical_features": CATEGORICAL_FEATURES,
+        "model_name": best_name,
+        "version": version,
+        "overall_rmse": round(best_rmse, 4),
+        "crop_relative_std": crop_rel_std,
+        "feature_importance": feature_importance,
+        "known_crops": sorted(cleaned_df["crop"].unique().tolist()),
+        "known_states": sorted(cleaned_df["state"].unique().tolist()),
+        "trained_at": datetime.now(timezone.utc).isoformat(),
+    }
+    artifact_path = ARTIFACTS_DIR / "yield_predictor.joblib"
+    joblib.dump(artifact, artifact_path)
+
+    evaluation = {
+        "task": "yield_prediction",
+        "version": version,
+        "dataset_path": str(src),
+        "xgboost_native_used": HAS_XGBOOST,
+        "eda": eda_before,
+        "cleaning_log": cleaning_log,
+        "train_samples": int(len(X_train)),
+        "test_samples": int(len(X_test)),
+        "selected_model": best_name,
+        "model_comparison": comparison,
+        "feature_importance": feature_importance,
+        "artifact_path": str(artifact_path),
+        "trained_at": artifact["trained_at"],
+    }
+    save_json(evaluation, ARTIFACTS_DIR / "yield_evaluation.json")
+    return evaluation
+
+
+if __name__ == "__main__":
+    res = train_yield_prediction()
+    print(f"Best Yield Model: {res['selected_model']} -> {res['model_comparison'][res['selected_model']]}")
