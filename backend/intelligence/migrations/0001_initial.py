@@ -33,6 +33,19 @@ class Migration(migrations.Migration):
             },
         ),
         migrations.CreateModel(
+            name='Market',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('name', models.CharField(max_length=140, unique=True)),
+                ('state', models.CharField(db_index=True, max_length=80)),
+                ('district', models.CharField(db_index=True, max_length=80)),
+                ('apmc_code', models.CharField(blank=True, max_length=40)),
+            ],
+            options={
+                'ordering': ['state', 'district', 'name'],
+            },
+        ),
+        migrations.CreateModel(
             name='CropRecommendation',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
@@ -83,6 +96,24 @@ class Migration(migrations.Migration):
             },
         ),
         migrations.CreateModel(
+            name='PriceForecast',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('commodity', models.CharField(db_index=True, max_length=80)),
+                ('forecast_date', models.DateField(db_index=True)),
+                ('predicted_modal_price_inr', models.DecimalField(decimal_places=2, max_digits=10)),
+                ('lower_bound_inr', models.DecimalField(decimal_places=2, max_digits=10)),
+                ('upper_bound_inr', models.DecimalField(decimal_places=2, max_digits=10)),
+                ('model_version', models.CharField(max_length=32)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)),
+                ('market', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='forecasts', to='intelligence.market')),
+            ],
+            options={
+                'ordering': ['forecast_date'],
+            },
+        ),
+        migrations.CreateModel(
             name='YieldPrediction',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
@@ -105,6 +136,29 @@ class Migration(migrations.Migration):
             ],
             options={
                 'ordering': ['-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='CommodityPrice',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('commodity', models.CharField(db_index=True, max_length=80)),
+                ('variety', models.CharField(default='FAQ', max_length=60)),
+                ('price_date', models.DateField(db_index=True)),
+                ('min_price_inr', models.DecimalField(decimal_places=2, max_digits=10)),
+                ('max_price_inr', models.DecimalField(decimal_places=2, max_digits=10)),
+                ('modal_price_inr', models.DecimalField(decimal_places=2, max_digits=10)),
+                ('arrivals_tonnes', models.FloatField(default=0.0)),
+                ('price_type', models.CharField(choices=[('ACTUAL_REPORTED', 'Actual Reported Mandi Price'), ('ESTIMATED', 'Estimated Price')], default='ACTUAL_REPORTED', max_length=24)),
+                ('data_source', models.CharField(default='HISTORICAL_REFERENCE_DATASET', max_length=120)),
+                ('updated_at', models.DateTimeField(auto_now=True)),
+                ('recorded_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)),
+                ('market', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='prices', to='intelligence.market')),
+            ],
+            options={
+                'ordering': ['-price_date', 'commodity'],
+                'indexes': [models.Index(fields=['commodity', 'price_date'], name='intelligenc_commodi_0afe9f_idx')],
+                'unique_together': {('market', 'commodity', 'price_date', 'variety')},
             },
         ),
     ]
