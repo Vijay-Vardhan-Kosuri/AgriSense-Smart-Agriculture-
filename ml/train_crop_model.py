@@ -80,4 +80,23 @@ def train_crop_recommendation(dataset_path: Path | None = None, version: str = "
 
     cv = StratifiedKFold(n_splits=3, shuffle=True, random_state=42)
 
-    return {'status': 'preprocessor_ready', 'train_rows': len(X_train)}
+    # Model 1: Random Forest Classifier with hyperparameter tuning
+    rf_pipe = Pipeline([
+        ("prep", preprocessor),
+        ("clf", RandomForestClassifier(random_state=42, n_jobs=-1)),
+    ])
+    rf_grid = GridSearchCV(
+        rf_pipe,
+        param_grid={
+            "clf__n_estimators": [120, 200],
+            "clf__max_depth": [14, None],
+            "clf__min_samples_split": [2, 4],
+        },
+        cv=cv,
+        scoring="f1_macro",
+        n_jobs=-1,
+    )
+    rf_grid.fit(X_train, y_train)
+    best_rf = rf_grid.best_estimator_
+
+    return {'status': 'rf_tuned', 'best_params': rf_grid.best_params_}
