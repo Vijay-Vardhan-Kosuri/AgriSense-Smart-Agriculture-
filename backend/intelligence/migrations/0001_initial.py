@@ -46,6 +46,18 @@ class Migration(migrations.Migration):
             },
         ),
         migrations.CreateModel(
+            name='MLModel',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('name', models.CharField(max_length=120, unique=True)),
+                ('task_type', models.CharField(max_length=32)),
+                ('algorithm', models.CharField(max_length=120)),
+                ('description', models.TextField(blank=True)),
+                ('is_active', models.BooleanField(default=True)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+            ],
+        ),
+        migrations.CreateModel(
             name='CropRecommendation',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
@@ -64,6 +76,26 @@ class Migration(migrations.Migration):
                 ('farm', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='crop_recommendations', to='agriculture.farm')),
                 ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='crop_recommendations', to=settings.AUTH_USER_MODEL)),
                 ('validated_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='validated_crop_recs', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'ordering': ['-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='Dataset',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('name', models.CharField(max_length=140)),
+                ('task_type', models.CharField(choices=[('CROP_RECOMMENDATION', 'Crop Recommendation'), ('YIELD_PREDICTION', 'Crop Yield Prediction'), ('DISEASE_DETECTION', 'Plant Disease Vision'), ('PRICE_FORECASTING', 'Market Price Forecasting')], max_length=32)),
+                ('file_path', models.CharField(max_length=255)),
+                ('row_count', models.PositiveIntegerField(default=0)),
+                ('column_count', models.PositiveSmallIntegerField(default=0)),
+                ('missing_count', models.PositiveIntegerField(default=0)),
+                ('duplicate_count', models.PositiveIntegerField(default=0)),
+                ('eda_summary', models.JSONField(default=dict)),
+                ('cleaning_log', models.JSONField(default=dict)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+                ('uploaded_by', models.ForeignKey(null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)),
             ],
             options={
                 'ordering': ['-created_at'],
@@ -90,6 +122,55 @@ class Migration(migrations.Migration):
                 ('farm', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='disease_detections', to='agriculture.farm')),
                 ('reviewed_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='reviewed_diseases', to=settings.AUTH_USER_MODEL)),
                 ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='disease_detections', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'ordering': ['-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='ModelVersion',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('version_tag', models.CharField(max_length=32)),
+                ('artifact_path', models.CharField(max_length=255)),
+                ('status', models.CharField(choices=[('TRAINED', 'Trained (Staging)'), ('PENDING_APPROVAL', 'Pending Super Admin Approval'), ('APPROVED_DEPLOYED', 'Approved & Deployed'), ('REJECTED', 'Rejected'), ('ARCHIVED', 'Archived')], default='TRAINED', max_length=24)),
+                ('approved_at', models.DateTimeField(blank=True, null=True)),
+                ('metrics_summary', models.JSONField(default=dict)),
+                ('model_comparison', models.JSONField(default=dict)),
+                ('drift_status', models.CharField(default='HEALTHY', max_length=32)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+                ('approved_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='approved_models', to=settings.AUTH_USER_MODEL)),
+                ('ml_model', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='versions', to='intelligence.mlmodel')),
+                ('trained_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='trained_models', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'ordering': ['-created_at'],
+                'unique_together': {('ml_model', 'version_tag')},
+            },
+        ),
+        migrations.CreateModel(
+            name='ModelEvaluation',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('metric_name', models.CharField(max_length=60)),
+                ('metric_value', models.FloatField()),
+                ('details', models.JSONField(default=dict)),
+                ('evaluated_at', models.DateTimeField(auto_now_add=True)),
+                ('dataset', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to='intelligence.dataset')),
+                ('model_version', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='evaluations', to='intelligence.modelversion')),
+            ],
+        ),
+        migrations.CreateModel(
+            name='PredictionLog',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('task_type', models.CharField(db_index=True, max_length=32)),
+                ('latency_ms', models.FloatField(default=0.0)),
+                ('confidence_score', models.FloatField(blank=True, null=True)),
+                ('input_summary', models.JSONField(default=dict)),
+                ('created_at', models.DateTimeField(auto_now_add=True, db_index=True)),
+                ('model_version', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to='intelligence.modelversion')),
+                ('user', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, to=settings.AUTH_USER_MODEL)),
             ],
             options={
                 'ordering': ['-created_at'],
