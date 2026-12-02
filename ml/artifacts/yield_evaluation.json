@@ -1,0 +1,264 @@
+{
+  "task": "yield_prediction",
+  "version": "v1.0.0",
+  "dataset_path": "C:\\Users\\HP\\.gemini\\antigravity\\scratch\\agrisense-intelligence\\datasets\\crop_yield_india.csv",
+  "xgboost_native_used": false,
+  "eda": {
+    "row_count": 3200,
+    "column_count": 16,
+    "columns": [
+      "state",
+      "district",
+      "crop",
+      "season",
+      "soil_type",
+      "N",
+      "P",
+      "K",
+      "ph",
+      "rainfall",
+      "temperature",
+      "humidity",
+      "irrigation_available",
+      "area_ha",
+      "historical_regional_yield",
+      "yield_t_per_ha"
+    ],
+    "dtypes": {
+      "state": "str",
+      "district": "str",
+      "crop": "str",
+      "season": "str",
+      "soil_type": "str",
+      "N": "float64",
+      "P": "float64",
+      "K": "float64",
+      "ph": "float64",
+      "rainfall": "float64",
+      "temperature": "float64",
+      "humidity": "float64",
+      "irrigation_available": "int64",
+      "area_ha": "float64",
+      "historical_regional_yield": "float64",
+      "yield_t_per_ha": "float64"
+    },
+    "numeric_columns": [
+      "N",
+      "P",
+      "K",
+      "ph",
+      "rainfall",
+      "temperature",
+      "humidity",
+      "irrigation_available",
+      "area_ha",
+      "historical_regional_yield",
+      "yield_t_per_ha"
+    ],
+    "categorical_columns": [
+      "state",
+      "district",
+      "crop",
+      "season",
+      "soil_type"
+    ],
+    "total_missing": 0,
+    "missing_by_column": {
+      "state": 0,
+      "district": 0,
+      "crop": 0,
+      "season": 0,
+      "soil_type": 0,
+      "N": 0,
+      "P": 0,
+      "K": 0,
+      "ph": 0,
+      "rainfall": 0,
+      "temperature": 0,
+      "humidity": 0,
+      "irrigation_available": 0,
+      "area_ha": 0,
+      "historical_regional_yield": 0,
+      "yield_t_per_ha": 0
+    },
+    "duplicate_rows": 0,
+    "outlier_counts_iqr": {
+      "N": 0,
+      "P": 6,
+      "K": 74,
+      "ph": 27,
+      "rainfall": 129,
+      "temperature": 46,
+      "humidity": 1,
+      "irrigation_available": 0,
+      "area_ha": 194,
+      "historical_regional_yield": 495,
+      "yield_t_per_ha": 525
+    },
+    "numeric_summary": {
+      "N": {
+        "min": 10.0,
+        "max": 190.0,
+        "mean": 65.3293,
+        "std": 41.4539,
+        "median": 57.835
+      },
+      "P": {
+        "min": 8.0,
+        "max": 117.56,
+        "mean": 51.2791,
+        "std": 19.2893,
+        "median": 52.785
+      },
+      "K": {
+        "min": 8.0,
+        "max": 117.9,
+        "mean": 43.1256,
+        "std": 20.7258,
+        "median": 39.62
+      },
+      "ph": {
+        "min": 4.5,
+        "max": 8.6,
+        "mean": 6.532,
+        "std": 0.6597,
+        "median": 6.52
+      },
+      "rainfall": {
+        "min": 20.0,
+        "max": 340.0,
+        "mean": 98.6634,
+        "std": 52.9293,
+        "median": 88.2
+      },
+      "temperature": {
+        "min": 12.0,
+        "max": 38.58,
+        "mean": 25.6408,
+        "std": 4.6121,
+        "median": 26.115
+      },
+      "humidity": {
+        "min": 24.38,
+        "max": 96.0,
+        "mean": 67.6765,
+        "std": 13.6475,
+        "median": 68.18
+      },
+      "irrigation_available": {
+        "min": 0.0,
+        "max": 1.0,
+        "mean": 0.6763,
+        "std": 0.4679,
+        "median": 1.0
+      },
+      "area_ha": {
+        "min": 0.4,
+        "max": 25.0,
+        "mean": 2.1264,
+        "std": 1.7549,
+        "median": 1.63
+      },
+      "historical_regional_yield": {
+        "min": 0.97,
+        "max": 86.84,
+        "mean": 10.9618,
+        "std": 18.476,
+        "median": 3.64
+      },
+      "yield_t_per_ha": {
+        "min": 1.08,
+        "max": 114.26,
+        "mean": 13.2263,
+        "std": 22.5653,
+        "median": 4.29
+      }
+    },
+    "target_distribution": {
+      "min": 1.08,
+      "max": 114.26,
+      "mean": 13.2263,
+      "std": 22.5653,
+      "median": 4.29
+    }
+  },
+  "cleaning_log": {
+    "rows_before": 3200,
+    "rows_after": 3200,
+    "duplicates_removed": 0,
+    "imputed_values": {},
+    "outliers_winsorized": {}
+  },
+  "train_samples": 2560,
+  "test_samples": 640,
+  "selected_model": "HistGradientBoostingRegressor",
+  "model_comparison": {
+    "LinearRegression": {
+      "mae": 0.9928,
+      "rmse": 1.8781,
+      "r2": 0.9931
+    },
+    "RandomForestRegressor": {
+      "mae": 0.5803,
+      "rmse": 1.5209,
+      "r2": 0.9955
+    },
+    "HistGradientBoostingRegressor": {
+      "mae": 0.6224,
+      "rmse": 1.4891,
+      "r2": 0.9957
+    }
+  },
+  "feature_importance": [
+    {
+      "feature": "historical_regional_yield",
+      "importance": 0.8738
+    },
+    {
+      "feature": "crop_Sugarcane",
+      "importance": 0.0444
+    },
+    {
+      "feature": "crop_Banana",
+      "importance": 0.0403
+    },
+    {
+      "feature": "crop_Watermelon",
+      "importance": 0.032
+    },
+    {
+      "feature": "irrigation_available",
+      "importance": 0.0033
+    },
+    {
+      "feature": "rainfall",
+      "importance": 0.0015
+    },
+    {
+      "feature": "N",
+      "importance": 0.001
+    },
+    {
+      "feature": "temperature",
+      "importance": 0.0006
+    },
+    {
+      "feature": "P",
+      "importance": 0.0005
+    },
+    {
+      "feature": "humidity",
+      "importance": 0.0005
+    },
+    {
+      "feature": "K",
+      "importance": 0.0004
+    },
+    {
+      "feature": "ph",
+      "importance": 0.0004
+    }
+  ],
+  "artifact_path": "C:\\Users\\HP\\.gemini\\antigravity\\scratch\\agrisense-intelligence\\ml\\artifacts\\yield_predictor.joblib",
+  "trained_at": "2026-12-01T10:49:46.078979+00:00"
+}
