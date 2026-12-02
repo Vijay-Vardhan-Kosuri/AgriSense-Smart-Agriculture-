@@ -110,3 +110,76 @@ def generate_crop_recommendation_dataset(seed: int = 42, samples_per_crop: int =
     out = BASE_DIR / "crop_recommendation.csv"
     df.to_csv(out, index=False)
     return out
+
+
+def generate_crop_yield_dataset(seed: int = 42, n_rows: int = 3200) -> Path:
+    rng = np.random.default_rng(seed)
+    crops = list(BASE_YIELD_T_PER_HA.keys())
+    states = list(STATE_DISTRICTS.keys())
+    rows = []
+
+    for _ in range(n_rows):
+        crop = str(rng.choice(crops))
+        prof = CROP_PROFILES[crop]
+        state = str(rng.choice(states))
+        district = str(rng.choice(STATE_DISTRICTS[state]))
+        season = str(rng.choice(prof[15]))
+        soil_type = str(rng.choice(prof[14]))
+
+        n_val = float(np.clip(rng.normal(prof[0], prof[1] * 1.4), 10, 190))
+        p_val = float(np.clip(rng.normal(prof[2], prof[3] * 1.4), 8, 140))
+        k_val = float(np.clip(rng.normal(prof[4], prof[5] * 1.4), 8, 190))
+        temp = float(np.clip(rng.normal(prof[6], prof[7] * 1.3), 12, 43))
+        hum = float(np.clip(rng.normal(prof[8], prof[9] * 1.3), 22, 96))
+        ph = float(np.clip(rng.normal(prof[10], prof[11] * 1.3), 4.5, 8.6))
+        rain = float(np.clip(rng.normal(prof[12], prof[13] * 1.4), 20, 340))
+        irrigation = int(rng.choice([0, 1], p=[0.32, 0.68]))
+        area_ha = round(float(np.clip(rng.lognormal(0.5, 0.7), 0.4, 25.0)), 2)
+
+        base_y = BASE_YIELD_T_PER_HA[crop]
+        # Agronomic response factor combining NPK adequacy, pH optimality, rainfall/irrigation, and temp
+        n_score = math.exp(-((n_val - prof[0]) ** 2) / (2 * (prof[1] * 2.5) ** 2))
+        p_score = math.exp(-((p_val - prof[2]) ** 2) / (2 * (prof[3] * 2.5) ** 2))
+        k_score = math.exp(-((k_val - prof[4]) ** 2) / (2 * (prof[5] * 2.5) ** 2))
+        ph_score = math.exp(-((ph - prof[10]) ** 2) / (2 * (0.9) ** 2))
+        temp_score = math.exp(-((temp - prof[6]) ** 2) / (2 * (4.5) ** 2))
+        water_eff = rain + (65.0 if irrigation else 0.0)
+        water_score = math.exp(-((water_eff - prof[12]) ** 2) / (2 * (max(prof[13] * 2.4, 45.0)) ** 2))
+
+        multiplier = (
+            0.55
+            + 0.14 * n_score
+            + 0.10 * p_score
+            + 0.10 * k_score
+            + 0.12 * ph_score
+            + 0.10 * temp_score
+            + 0.16 * water_score
+            + (0.12 if irrigation else -0.05)
+        )
+        historical_regional_yield = round(base_y * float(rng.uniform(0.88, 1.12)), 2)
+        noise = float(rng.normal(1.0, 0.045))
+        yield_t_ha = round(max(0.25, base_y * multiplier * noise), 2)
+
+        rows.append({
+            "state": state,
+            "district": district,
+            "crop": crop,
+            "season": season,
+            "soil_type": soil_type,
+            "N": round(n_val, 2),
+            "P": round(p_val, 2),
+            "K": round(k_val, 2),
+            "ph": round(ph, 2),
+            "rainfall": round(rain, 2),
+            "temperature": round(temp, 2),
+            "humidity": round(hum, 2),
+            "irrigation_available": irrigation,
+            "area_ha": area_ha,
+            "historical_regional_yield": historical_regional_yield,
+            "yield_t_per_ha": yield_t_ha,
+        })
+
+    df = pd.DataFrame(rows)
+    out = BASE_DIR / "crop_yield_india.csv"
+    df.to_csv(out, index=False)
+    return out
