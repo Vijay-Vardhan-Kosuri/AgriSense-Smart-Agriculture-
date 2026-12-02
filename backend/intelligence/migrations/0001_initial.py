@@ -16,6 +16,23 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
+            name='DiseaseKnowledge',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('class_key', models.CharField(max_length=120, unique=True)),
+                ('crop_name', models.CharField(max_length=80)),
+                ('disease_name', models.CharField(max_length=120)),
+                ('is_healthy', models.BooleanField(default=False)),
+                ('symptoms', models.TextField()),
+                ('management_practices', models.TextField()),
+                ('when_to_consult_expert', models.TextField()),
+                ('severity_level', models.CharField(default='MODERATE', max_length=24)),
+            ],
+            options={
+                'ordering': ['crop_name', 'disease_name'],
+            },
+        ),
+        migrations.CreateModel(
             name='CropRecommendation',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
@@ -34,6 +51,32 @@ class Migration(migrations.Migration):
                 ('farm', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='crop_recommendations', to='agriculture.farm')),
                 ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='crop_recommendations', to=settings.AUTH_USER_MODEL)),
                 ('validated_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='validated_crop_recs', to=settings.AUTH_USER_MODEL)),
+            ],
+            options={
+                'ordering': ['-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='DiseaseDetection',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('leaf_image', models.ImageField(upload_to='leaf_uploads/')),
+                ('detected_crop', models.CharField(max_length=80)),
+                ('possible_condition', models.CharField(max_length=120)),
+                ('is_healthy', models.BooleanField(default=False)),
+                ('confidence_percent', models.FloatField()),
+                ('top_predictions', models.JSONField(default=list)),
+                ('image_quality', models.JSONField(default=dict)),
+                ('uncertainty_warning', models.TextField(blank=True, null=True)),
+                ('review_requested', models.BooleanField(default=False)),
+                ('agronomist_reviewed', models.BooleanField(default=False)),
+                ('agronomist_notes', models.TextField(blank=True)),
+                ('model_name', models.CharField(max_length=80)),
+                ('model_version', models.CharField(max_length=32)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+                ('farm', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='disease_detections', to='agriculture.farm')),
+                ('reviewed_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='reviewed_diseases', to=settings.AUTH_USER_MODEL)),
+                ('user', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='disease_detections', to=settings.AUTH_USER_MODEL)),
             ],
             options={
                 'ordering': ['-created_at'],
