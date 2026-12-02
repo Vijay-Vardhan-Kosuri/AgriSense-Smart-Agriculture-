@@ -1,0 +1,63 @@
+version: "3.9"
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: agrisense_postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-agrisense_db}
+      POSTGRES_USER: ${DB_USER:-agrisense_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-agrisense_dev_pass}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-agrisense_user} -d ${DB_NAME:-agrisense_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+    container_name: agrisense_backend
+    command: >
+      sh -c "python manage.py migrate &&
+             python manage.py seed_agrisense &&
+             python manage.py runserver 0.0.0.0:8000"
+    volumes:
+      - ./backend:/app
+      - ./ml:/ml
+      - ./datasets:/datasets
+    ports:
+      - "8000:8000"
+    environment:
+      DB_ENGINE: django.db.backends.postgresql
+      DB_NAME: ${DB_NAME:-agrisense_db}
+      DB_USER: ${DB_USER:-agrisense_user}
+      DB_PASSWORD: ${DB_PASSWORD:-agrisense_dev_pass}
+      DB_HOST: db
+      DB_PORT: 5432
+      DJANGO_DEBUG: "True"
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-dev-docker-secret-key-change-me}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    image: node:22-alpine
+    container_name: agrisense_frontend
+    working_dir: /app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    volumes:
+      - ./frontend:/app
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000/api
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
