@@ -1,0 +1,25 @@
+{
+  "task": "mandi_price_forecasting",
+  "version": "v1.0.0",
+  "dataset_path": "C:\\Users\\HP\\.gemini\\antigravity\\scratch\\agrisense-intelligence\\datasets\\mandi_prices_india.csv",
+  "validation_strategy": "Chronological 21-day time-aware holdout",
+  "train_samples": 2030,
+  "test_samples": 294,
+  "selected_model": "RidgeTimeSeries",
+  "model_comparison": {
+    "RidgeTimeSeries": {
+      "mae_inr": 78.44,
+      "rmse_inr": 121.61,
+      "r2": 0.9995,
+      "mape_percent": 1.05
+    },
+    "RandomForestTimeSeries": {
+      "mae_inr": 121.93,
+      "rmse_inr": 193.2,
+      "r2": 0.9986,
+      "mape_percent": 1.67
+    }
+  },
+  "artifact_path": "C:\\Users\\HP\\.gemini\\antigravity\\scratch\\agrisense-intelligence\\ml\\artifacts\\price_forecaster.joblib",
+  "trained_at": "2026-12-01T10:49:53.221155+00:00"
+}
