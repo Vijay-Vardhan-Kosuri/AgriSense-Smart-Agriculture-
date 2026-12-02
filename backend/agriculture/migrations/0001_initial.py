@@ -13,6 +13,29 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.CreateModel(
+            name='Crop',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('name', models.CharField(max_length=80, unique=True)),
+                ('name_te', models.CharField(blank=True, max_length=100)),
+                ('botanical_name', models.CharField(blank=True, max_length=120)),
+                ('category', models.CharField(default='Cereal', max_length=40)),
+                ('growing_seasons', models.CharField(default='Kharif, Rabi', max_length=80)),
+                ('duration_days_min', models.PositiveSmallIntegerField(default=90)),
+                ('duration_days_max', models.PositiveSmallIntegerField(default=130)),
+                ('water_requirement_mm', models.CharField(default='600-900 mm', max_length=60)),
+                ('ideal_ph_min', models.FloatField(default=5.8)),
+                ('ideal_ph_max', models.FloatField(default=7.5)),
+                ('ideal_soil_types', models.CharField(default='Loamy, Alluvial', max_length=160)),
+                ('description', models.TextField(blank=True)),
+                ('description_te', models.TextField(blank=True)),
+                ('guidelines', models.TextField(blank=True)),
+            ],
+            options={
+                'ordering': ['name'],
+            },
+        ),
+        migrations.CreateModel(
             name='Farm',
             fields=[
                 ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
@@ -57,6 +80,66 @@ class Migration(migrations.Migration):
                 ('verified_at', models.DateTimeField(blank=True, null=True)),
                 ('registration_date', models.DateField(auto_now_add=True)),
             ],
+        ),
+        migrations.CreateModel(
+            name='FarmingPlan',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('title', models.CharField(max_length=160)),
+                ('crop_name', models.CharField(max_length=80)),
+                ('season', models.CharField(max_length=24)),
+                ('target_sowing_date', models.DateField(blank=True, null=True)),
+                ('expected_yield_t_per_ha', models.FloatField(blank=True, null=True)),
+                ('notes', models.TextField(blank=True)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+            ],
+            options={
+                'ordering': ['-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='FieldInspection',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('inspection_date', models.DateField()),
+                ('crop_observed', models.CharField(blank=True, max_length=80)),
+                ('observations', models.TextField()),
+                ('soil_condition_notes', models.CharField(blank=True, max_length=255)),
+                ('verification_recommended', models.BooleanField(default=True)),
+                ('status', models.CharField(choices=[('SUBMITTED', 'Submitted'), ('VERIFIED', 'Verified'), ('ACTION_REQUIRED', 'Action Required')], default='SUBMITTED', max_length=24)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+            ],
+            options={
+                'ordering': ['-inspection_date', '-created_at'],
+            },
+        ),
+        migrations.CreateModel(
+            name='IrrigationRecommendation',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('crop_name', models.CharField(max_length=80)),
+                ('growth_stage', models.CharField(max_length=40)),
+                ('soil_moisture_percent', models.FloatField()),
+                ('soil_type', models.CharField(max_length=32)),
+                ('temperature_c', models.FloatField()),
+                ('humidity_percent', models.FloatField()),
+                ('rainfall_history_mm', models.FloatField(default=0.0)),
+                ('forecast_rainfall_mm', models.FloatField(default=0.0)),
+                ('irrigation_method', models.CharField(max_length=32)),
+                ('water_availability', models.CharField(max_length=20)),
+                ('requirement_level', models.CharField(choices=[('NONE', 'No Irrigation Needed'), ('LOW', 'Low'), ('MODERATE', 'Moderate'), ('HIGH', 'High / Urgent')], max_length=20)),
+                ('recommended_timing', models.CharField(max_length=120)),
+                ('estimated_water_mm', models.FloatField()),
+                ('estimated_water_liters_per_ha', models.FloatField()),
+                ('rainfall_adjustment_note', models.TextField()),
+                ('conservation_tips', models.JSONField(default=list)),
+                ('agronomist_reviewed', models.BooleanField(default=False)),
+                ('review_notes', models.TextField(blank=True)),
+                ('created_at', models.DateTimeField(auto_now_add=True)),
+            ],
+            options={
+                'ordering': ['-created_at'],
+            },
         ),
         migrations.CreateModel(
             name='SoilRecord',
@@ -105,5 +188,17 @@ class Migration(migrations.Migration):
             options={
                 'ordering': ['-fetched_at'],
             },
+        ),
+        migrations.CreateModel(
+            name='CropSeason',
+            fields=[
+                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
+                ('season_name', models.CharField(choices=[('Kharif', 'Kharif'), ('Rabi', 'Rabi'), ('Zaid', 'Zaid')], max_length=20)),
+                ('state', models.CharField(default='All India', max_length=80)),
+                ('sowing_months', models.CharField(max_length=60)),
+                ('harvesting_months', models.CharField(max_length=60)),
+                ('practices', models.TextField(blank=True)),
+                ('crop', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='seasons', to='agriculture.crop')),
+            ],
         ),
     ]
