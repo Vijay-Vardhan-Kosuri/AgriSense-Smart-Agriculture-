@@ -1,0 +1,199 @@
+{
+  "task": "plant_disease_detection",
+  "version": "v1.0.0",
+  "dataset_source": "PlantVillage-Calibrated Botanical Baseline (leaf_samples)",
+  "total_images": 320,
+  "train_samples": 240,
+  "test_samples": 80,
+  "classes": [
+    "Cotton___Healthy",
+    "Cotton___Leaf_Blight",
+    "Rice___Brown_Spot",
+    "Rice___Healthy",
+    "Rice___Leaf_Blast",
+    "Tomato___Bacterial_Spot",
+    "Tomato___Early_Blight",
+    "Tomato___Healthy"
+  ],
+  "selected_model": "RandomForest_VisionFeatures",
+  "model_comparison": {
+    "NeuralNet_FeatureCNN_MLP": {
+      "accuracy": 0.675,
+      "precision_macro": 0.6764,
+      "recall_macro": 0.675,
+      "f1_macro": 0.6684,
+      "confusion_matrix": [
+        [
+          7,
+          0,
+          0,
+          2,
+          0,
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          7,
+          1,
+          0,
+          2,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          10,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          3,
+          0,
+          0,
+          4,
+          0,
+          0,
+          0,
+          3
+        ],
+        [
+          0,
+          6,
+          0,
+          0,
+          4,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          10,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          8,
+          0
+        ],
+        [
+          3,
+          0,
+          0,
+          3,
+          0,
+          0,
+          0,
+          4
+        ]
+      ]
+    },
+    "RandomForest_VisionFeatures": {
+      "accuracy": 0.7625,
+      "precision_macro": 0.7645,
+      "recall_macro": 0.7625,
+      "f1_macro": 0.762,
+      "confusion_matrix": [
+        [
+          6,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          3
+        ],
+        [
+          0,
+          9,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          10,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          2,
+          0,
+          0,
+          4,
+          0,
+          0,
+          0,
+          4
+        ],
+        [
+          0,
+          2,
+          0,
+          0,
+          8,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          10,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          10,
+          0
+        ],
+        [
+          3,
+          0,
+          0,
+          3,
+          0,
+          0,
+          0,
+          4
+        ]
+      ]
+    }
+  },
+  "artifact_path": "C:\\Users\\HP\\.gemini\\antigravity\\scratch\\agrisense-intelligence\\ml\\artifacts\\disease_classifier.joblib",
+  "trained_at": "2026-12-01T10:49:52.286729+00:00"
+}

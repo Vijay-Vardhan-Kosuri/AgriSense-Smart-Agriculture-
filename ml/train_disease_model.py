@@ -181,3 +181,129 @@ def extract_leaf_features(img: Image.Image) -> np.ndarray:
     feats.append(float(np.mean((leaf_h >= 0.22) & (leaf_h <= 0.48))))
 
     return np.array(feats, dtype=np.float32)
+
+
+def _discover_image_dataset(image_root: Path | None = None) -> tuple[list[Path], list[str], str]:
+    pv_dir = DATASETS_DIR / "plantvillage"
+    if image_root and image_root.exists():
+        root = image_root
+        source_label = f"Custom/External PlantVillage Directory ({root.name})"
+    elif pv_dir.exists() and any(pv_dir.iterdir()):
+        root = pv_dir
+        source_label = "PlantVillage Dataset"
+    else:
+        root = DATASETS_DIR / "leaf_samples"
+        source_label = "PlantVillage-Calibrated Botanical Baseline (leaf_samples)"
+
+    paths: list[Path] = []
+    labels: list[str] = []
+    valid_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+    for class_dir in sorted(root.iterdir()):
+        if not class_dir.is_dir():
+            continue
+        for img_path in sorted(class_dir.iterdir()):
+            if img_path.suffix.lower() in valid_exts:
+                paths.append(img_path)
+                labels.append(class_dir.name)
+    return paths, labels, source_label
+
+
+def train_disease_model(image_root: Path | None = None, version: str = "v1.0.0") -> dict[str, Any]:
+    paths, labels, source_label = _discover_image_dataset(image_root)
+    if len(paths) < 16:
+        raise ValueError(f"Insufficient leaf images found ({len(paths)}) for training.")
+
+    X_list = []
+    valid_labels = []
+    for p, lbl in zip(paths, labels):
+        with Image.open(p) as im:
+            X_list.append(extract_leaf_features(im))
+            valid_labels.append(lbl)
+
+    X = np.vstack(X_list)
+    le = LabelEncoder()
+    y = le.fit_transform(valid_labels)
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.25, random_state=42, stratify=y
+    )
+
+    mlp_pipe = Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", MLPClassifier(
+            hidden_layer_sizes=(96, 48),
+            activation="relu",
+            max_iter=500,
+            early_stopping=True,
+            validation_fraction=0.15,
+            random_state=42,
+        )),
+    ])
+    rf_pipe = Pipeline([
+        ("scaler", StandardScaler()),
+        ("clf", RandomForestClassifier(n_estimators=180, random_state=42, n_jobs=-1)),
+    ])
+
+    candidates = {
+        "NeuralNet_FeatureCNN_MLP": mlp_pipe,
+        "RandomForest_VisionFeatures": rf_pipe,
+    }
+
+    comparison: dict[str, Any] = {}
+    best_name = ""
+    best_model = None
+    best_f1 = -1.0
+
+    for name, model in candidates.items():
+        model.fit(X_train, y_train)
+        preds = model.predict(X_test)
+        acc = float(accuracy_score(y_test, preds))
+        prec = float(precision_score(y_test, preds, average="macro", zero_division=0))
+        rec = float(recall_score(y_test, preds, average="macro", zero_division=0))
+        f1 = float(f1_score(y_test, preds, average="macro", zero_division=0))
+        cm = confusion_matrix(y_test, preds).tolist()
+        comparison[name] = {
+            "accuracy": round(acc, 4),
+            "precision_macro": round(prec, 4),
+            "recall_macro": round(rec, 4),
+            "f1_macro": round(f1, 4),
+            "confusion_matrix": cm,
+        }
+        if f1 > best_f1:
+            best_f1 = f1
+            best_name = name
+            best_model = model
+
+    artifact = {
+        "model": best_model,
+        "label_encoder": le,
+        "classes": list(le.classes_),
+        "model_name": best_name,
+        "version": version,
+        "dataset_source": source_label,
+        "feature_dim": int(X.shape[1]),
+        "trained_at": datetime.now(timezone.utc).isoformat(),
+    }
+    artifact_path = ARTIFACTS_DIR / "disease_classifier.joblib"
+    joblib.dump(artifact, artifact_path)
+
+    evaluation = {
+        "task": "plant_disease_detection",
+        "version": version,
+        "dataset_source": source_label,
+        "total_images": int(len(paths)),
+        "train_samples": int(len(X_train)),
+        "test_samples": int(len(X_test)),
+        "classes": list(le.classes_),
+        "selected_model": best_name,
+        "model_comparison": comparison,
+        "artifact_path": str(artifact_path),
+        "trained_at": artifact["trained_at"],
+    }
+    save_json(evaluation, ARTIFACTS_DIR / "disease_evaluation.json")
+    return evaluation
+
+
+if __name__ == "__main__":
+    res = train_disease_model()
+    print(f"Best Disease Model: {res['selected_model']} -> {res['model_comparison'][res['selected_model']]}")
