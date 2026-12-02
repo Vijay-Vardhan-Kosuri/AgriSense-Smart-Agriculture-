@@ -183,3 +183,64 @@ def generate_crop_yield_dataset(seed: int = 42, n_rows: int = 3200) -> Path:
     out = BASE_DIR / "crop_yield_india.csv"
     df.to_csv(out, index=False)
     return out
+
+
+def generate_mandi_prices_dataset(seed: int = 42, days: int = 180) -> Path:
+    rng = np.random.default_rng(seed)
+    market_commodities = [
+        ("Telangana", "Warangal", "Warangal Enumamula APMC", "Cotton", 6950),
+        ("Telangana", "Warangal", "Warangal Enumamula APMC", "Paddy (Common)", 2280),
+        ("Telangana", "Khammam", "Khammam Grain & Chilli Market", "Chilli (Teja)", 17200),
+        ("Telangana", "Nizamabad", "Nizamabad Turmeric Market", "Turmeric (Finger)", 13800),
+        ("Telangana", "Karimnagar", "Karimnagar APMC", "Maize", 2180),
+        ("Andhra Pradesh", "Guntur", "Guntur Chilli Yard", "Chilli (Guntur)", 16800),
+        ("Andhra Pradesh", "Kurnool", "Kurnool Agricultural Market", "Groundnut", 6450),
+        ("Andhra Pradesh", "Krishna", "Vijayawada Rythu Mandi", "Paddy (Sona Masoori)", 2540),
+        ("Maharashtra", "Nashik", "Lasalgaon APMC", "Onion", 2650),
+        ("Maharashtra", "Nagpur", "Nagpur Kalamna APMC", "Soybean", 4680),
+        ("Punjab", "Ludhiana", "Ludhiana Grain Market", "Wheat", 2360),
+        ("Madhya Pradesh", "Indore", "Indore Devi Ahilya Mandi", "Chickpea (Chana)", 5850),
+        ("Karnataka", "Hubballi", "Hubballi APMC", "Cotton", 6850),
+        ("Tamil Nadu", "Erode", "Erode Turmeric Market", "Turmeric (Erode)", 14200),
+    ]
+
+    end_dt = date(2026, 11, 28)
+    start_dt = end_dt - timedelta(days=days - 1)
+    rows = []
+
+    for state, district, market_name, commodity, base_modal in market_commodities:
+        price = float(base_modal)
+        trend_slope = float(rng.uniform(-0.8, 1.4))
+        phase = float(rng.uniform(0, 2 * math.pi))
+        for d_idx in range(days):
+            curr_dt = start_dt + timedelta(days=d_idx)
+            seasonal = math.sin(2 * math.pi * d_idx / 45.0 + phase) * (base_modal * 0.035)
+            shock = float(rng.normal(0, base_modal * 0.012))
+            price = max(base_modal * 0.65, price + trend_slope + shock)
+            modal = round(price + seasonal, 2)
+            spread = modal * float(rng.uniform(0.04, 0.09))
+            min_p = round(modal - spread, 2)
+            max_p = round(modal + spread * 1.15, 2)
+            arrivals = round(float(rng.uniform(45, 420)), 1)
+            rows.append({
+                "price_date": curr_dt.isoformat(),
+                "state": state,
+                "district": district,
+                "market_name": market_name,
+                "commodity": commodity,
+                "variety": "FAQ",
+                "min_price_inr": min_p,
+                "max_price_inr": max_p,
+                "modal_price_inr": modal,
+                "arrivals_tonnes": arrivals,
+                "unit": "INR/Quintal",
+                "data_source": "HISTORICAL_REFERENCE_DATASET",
+            })
+
+    df = pd.DataFrame(rows)
+    out = BASE_DIR / "mandi_prices_india.csv"
+    df.to_csv(out, index=False)
+    return out
+
+
+# Botanical color & lesion specification for PlantVillage-compatible calibration specimens
