@@ -318,3 +318,62 @@ class FarmAssignmentViewSet(viewsets.ModelViewSet):
     queryset = FarmAssignment.objects.select_related("field_officer", "farmer__user", "farm").all()
     serializer_class = FarmAssignmentSerializer
     permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN)]
+
+
+class SoilRecordViewSet(viewsets.ModelViewSet):
+    serializer_class = SoilRecordSerializer
+    permission_classes = [
+        require_roles(
+            RoleCode.SUPER_ADMIN,
+            RoleCode.PLATFORM_ADMIN,
+            RoleCode.FIELD_OFFICER,
+            RoleCode.AGRONOMIST,
+            RoleCode.FARMER,
+        )
+    ]
+    filterset_fields = ["farm", "measurement_source", "soil_type"]
+
+    def get_queryset(self):
+        farms = _get_accessible_farms(self.request.user)
+        return SoilRecord.objects.select_related("farm__farmer__user", "recorded_by").filter(farm__in=farms)
+
+    def perform_create(self, serializer):
+        farm = serializer.validated_data["farm"]
+        if not _get_accessible_farms(self.request.user).filter(id=farm.id).exists():
+            raise PermissionDenied("You do not have permission to record soil data for this farm.")
+        summary = _assess_soil_health(serializer.validated_data)
+        rec = serializer.save(recorded_by=self.request.user, suitability_summary=summary)
+        log_audit_event(
+            self.request,
+            action="SOIL_RECORD_CREATED",
+            resource_type="SoilRecord",
+            resource_id=str(rec.id),
+            details={"farm_id": farm.id, "source": rec.measurement_source},
+        )
+
+    @action(detail=True, methods=["get"])
+    def export_report(self, request, pk=None):
+        rec = self.get_object()
+        fmt = request.query_params.get("format", "pdf").lower()
+        rows = [
+            ["Farm", rec.farm.farm_name],
+            ["Measurement Source", rec.measurement_source],
+            ["Nitrogen (N)", f"{rec.nitrogen} kg/ha"],
+            ["Phosphorus (P)", f"{rec.phosphorus} kg/ha"],
+            ["Potassium (K)", f"{rec.potassium} kg/ha"],
+            ["Soil pH", str(rec.ph)],
+            ["Electrical Conductivity", f"{rec.electrical_conductivity} dS/m" if rec.electrical_conductivity is not None else "Not measured"],
+            ["Organic Carbon", f"{rec.organic_carbon} %" if rec.organic_carbon is not None else "Not measured"],
+            ["Soil Moisture", f"{rec.moisture_percent} %" if rec.moisture_percent is not None else "Not measured"],
+            ["Health Score", f"{rec.suitability_summary.get('health_score', 'N/A')}/100"],
+        ]
+        if fmt == "csv":
+            return build_csv_response(f"soil_record_{rec.id}.csv", ["Parameter", "Value"], rows)
+        return build_pdf_response(
+            f"soil_record_{rec.id}.pdf",
+            f"Soil Analysis Report — {rec.farm.farm_name}",
+            f"Source: {rec.measurement_source} | Recorded: {rec.recorded_at.strftime('%Y-%m-%d')}",
+            ["Soil Parameter", "Measured / Reported Value"],
+            rows,
+            notes="; ".join(rec.suitability_summary.get("recommendations", [])),
+        )
