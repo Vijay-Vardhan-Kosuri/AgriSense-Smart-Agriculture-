@@ -107,3 +107,36 @@ class RBACSecurityTestCase(APITestCase):
         self.assertIn("Madannapet Black Cotton Plot", farm_names)
         self.assertNotIn("Tenali Chilli Block", farm_names)
         self.assertEqual(officer.get(f"/api/agriculture/farms/{f2_farm.id}/").status_code, 404)
+
+    def test_registration_password_reset_and_logout_flow(self):
+        client = APIClient()
+        reg = client.post(
+            "/api/core/auth/register/",
+            {
+                "email": "newfarmer@agrisense.local",
+                "full_name": "Kiran Kumar",
+                "password": "KiranStrongPassword@2026",
+                "state": "Telangana",
+                "district": "Nalgonda",
+            },
+            format="json",
+        )
+        self.assertEqual(reg.status_code, 201)
+        self.assertEqual(reg.data["user"]["primary_role"], "FARMER")
+
+        fp = client.post("/api/core/auth/forgot-password/", {"email": "newfarmer@agrisense.local"}, format="json")
+        self.assertEqual(fp.status_code, 200)
+        token_obj = PasswordResetToken.objects.filter(user__email="newfarmer@agrisense.local", used=False).first()
+        self.assertIsNotNone(token_obj)
+        token = str(token_obj.token)
+
+        rp = client.post(
+            "/api/core/auth/reset-password/",
+            {"token": token, "new_password": "UpdatedPassword@2026"},
+            format="json",
+        )
+        self.assertEqual(rp.status_code, 200)
+
+        relogin = self._login("newfarmer@agrisense.local", "UpdatedPassword@2026")
+        out = relogin.post("/api/core/auth/logout/", {"refresh": reg.data["refresh"]}, format="json")
+        self.assertEqual(out.status_code, 200)
