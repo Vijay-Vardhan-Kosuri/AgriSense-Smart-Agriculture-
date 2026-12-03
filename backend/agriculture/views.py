@@ -1,0 +1,217 @@
+"""
+REST API Views for Farmer/Farm Management, Field Assignments, Soil Analysis,
+Weather Intelligence, Crop Catalog, Smart Irrigation, Field Inspections, and Farming Plans.
+"""
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from agriculture.irrigation_engine import compute_irrigation_advice
+from agriculture.models import (
+    Crop,
+    CropSeason,
+    Farm,
+    FarmAssignment,
+    FarmerProfile,
+    FarmingPlan,
+    FieldInspection,
+    IrrigationRecommendation,
+    SoilRecord,
+)
+from agriculture.serializers import (
+    CropSeasonSerializer,
+    CropSerializer,
+    FarmAssignmentSerializer,
+    FarmerProfileSerializer,
+    FarmingPlanSerializer,
+    FarmSerializer,
+    FieldInspectionSerializer,
+    IrrigationRecommendationSerializer,
+    SoilRecordSerializer,
+)
+from agriculture.weather_service import DISTRICT_CLIMATE_REF, fetch_weather_for_location
+from core.audit import log_audit_event
+from core.models import Notification, Role, RoleCode, User, UserRole
+from core.permissions import IsFarmerOwnerOrAuthorizedStaff, require_roles
+from core.reports import build_csv_response, build_pdf_response
+
+
+def _assess_soil_health(record_data: dict) -> dict:
+    n = float(record_data["nitrogen"])
+    p = float(record_data["phosphorus"])
+    k = float(record_data["potassium"])
+    ph = float(record_data["ph"])
+
+    def band(val, low, high):
+        if val < low:
+            return "LOW"
+        if val > high:
+            return "HIGH"
+        return "OPTIMAL"
+
+    ph_status = "ACIDIC" if ph < 5.8 else ("ALKALINE" if ph > 7.8 else "NEUTRAL_OPTIMAL")
+    n_s, p_s, k_s = band(n, 45, 130), band(p, 25, 80), band(k, 25, 90)
+    score = 100
+    for s in (n_s, p_s, k_s):
+        if s == "LOW":
+            score -= 18
+        elif s == "HIGH":
+            score -= 8
+    if ph_status != "NEUTRAL_OPTIMAL":
+        score -= 15
+
+    recommendations = []
+    if n_s == "LOW":
+        recommendations.append("Nitrogen deficit: consider basal green manuring or split urea/neem-coated nitrogen.")
+    if p_s == "LOW":
+        recommendations.append("Phosphorus deficit: apply DAP or rock phosphate based on crop stage.")
+    if k_s == "LOW":
+        recommendations.append("Potassium deficit: supplement with MOP (Muriate of Potash) to strengthen stem/grain fill.")
+    if ph_status == "ACIDIC":
+        recommendations.append("Soil is acidic (pH < 5.8): agricultural lime application may improve nutrient availability.")
+    elif ph_status == "ALKALINE":
+        recommendations.append("Soil is alkaline (pH > 7.8): gypsum and organic compost help buffer pH.")
+    if not recommendations:
+        recommendations.append("NPK and soil pH fall within balanced agronomic ranges for most regional crops.")
+
+    return {
+        "health_score": max(20, score),
+        "nitrogen_status": n_s,
+        "phosphorus_status": p_s,
+        "potassium_status": k_s,
+        "ph_status": ph_status,
+        "measurement_note": "Laboratory tested" if record_data.get("measurement_source") == "LABORATORY" else "Field estimated — lab soil card recommended before bulk fertilizer purchase.",
+        "recommendations": recommendations,
+    }
+
+
+def _get_accessible_farms(user: User):
+    if user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.AGRONOMIST):
+        return Farm.objects.select_related("farmer__user").all()
+    if user.has_role(RoleCode.FIELD_OFFICER):
+        assigned_farmer_ids = FarmAssignment.objects.filter(
+            field_officer=user, is_active=True
+        ).values_list("farmer_id", flat=True)
+        return Farm.objects.select_related("farmer__user").filter(farmer_id__in=assigned_farmer_ids)
+    if user.has_role(RoleCode.FARMER):
+        return Farm.objects.select_related("farmer__user").filter(farmer__user=user)
+    return Farm.objects.none()
+
+
+class FarmerProfileViewSet(viewsets.ModelViewSet):
+    serializer_class = FarmerProfileSerializer
+    permission_classes = [
+        require_roles(
+            RoleCode.SUPER_ADMIN,
+            RoleCode.PLATFORM_ADMIN,
+            RoleCode.FIELD_OFFICER,
+            RoleCode.AGRONOMIST,
+            RoleCode.FARMER,
+        )
+    ]
+    filterset_fields = ["state", "district", "verification_status"]
+    search_fields = ["user__full_name", "user__email", "village", "mandal", "district"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = FarmerProfile.objects.select_related("user").all()
+        if user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.AGRONOMIST):
+            return qs
+        if user.has_role(RoleCode.FIELD_OFFICER):
+            assigned_ids = FarmAssignment.objects.filter(
+                field_officer=user, is_active=True
+            ).values_list("farmer_id", flat=True)
+            return qs.filter(id__in=assigned_ids)
+        return qs.filter(user=user)
+
+    @action(
+        detail=False,
+        methods=["post"],
+        permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.FIELD_OFFICER)],
+    )
+    @transaction.atomic
+    def register_farmer(self, request):
+        """Allow Field Officers or Admins to register a new Farmer and auto-assign to Field Officer."""
+        email = str(request.data.get("email", "")).lower().strip()
+        full_name = str(request.data.get("full_name", "")).strip()
+        password = str(request.data.get("password") or "Farmer@2026!")
+        if not email or not full_name:
+            raise ValidationError("email and full_name are required.")
+        if User.objects.filter(email=email).exists():
+            raise ValidationError("A user with this email already exists.")
+
+        user = User.objects.create_user(
+            email=email,
+            password=password,
+            full_name=full_name,
+            mobile_number=request.data.get("mobile_number", ""),
+            preferred_language=request.data.get("preferred_language", "en"),
+            state=request.data.get("state", "Telangana"),
+            district=request.data.get("district", "Warangal"),
+            is_active=True,
+            is_verified=False,
+        )
+        role_obj, _ = Role.objects.get_or_create(code=RoleCode.FARMER, defaults={"name": "Farmer", "hierarchy_level": 70})
+        UserRole.objects.create(user=user, role=role_obj, assigned_by=request.user)
+
+        profile = FarmerProfile.objects.create(
+            user=user,
+            state=request.data.get("state", "Telangana"),
+            district=request.data.get("district", "Warangal"),
+            mandal=request.data.get("mandal", ""),
+            village=request.data.get("village", ""),
+            verification_status="PENDING",
+        )
+        if request.user.has_role(RoleCode.FIELD_OFFICER):
+            FarmAssignment.objects.create(
+                field_officer=request.user,
+                farmer=profile,
+                assigned_district=profile.district,
+                assigned_village=profile.village,
+            )
+        log_audit_event(
+            request,
+            action="FARMER_REGISTERED_BY_STAFF",
+            resource_type="FarmerProfile",
+            resource_id=str(profile.id),
+            details={"farmer_email": email},
+        )
+        return Response(FarmerProfileSerializer(profile).data, status=status.HTTP_201_CREATED)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.FIELD_OFFICER)],
+    )
+    def verify(self, request, pk=None):
+        profile = self.get_object()
+        status_val = request.data.get("verification_status", "VERIFIED")
+        if status_val not in {"VERIFIED", "REJECTED", "PENDING"}:
+            raise ValidationError("Invalid verification_status.")
+        profile.verification_status = status_val
+        profile.verified_by = request.user
+        profile.verified_at = timezone.now()
+        profile.save()
+        if status_val == "VERIFIED":
+            profile.user.is_verified = True
+            profile.user.save(update_fields=["is_verified"])
+        Notification.objects.create(
+            recipient=profile.user,
+            title="Farmer Profile Verification Update",
+            message=f"Your farmer profile verification status is now: {status_val}.",
+            category="ACCOUNT_VERIFICATION",
+        )
+        log_audit_event(
+            request,
+            action="FARMER_VERIFIED",
+            resource_type="FarmerProfile",
+            resource_id=str(profile.id),
+            details={"status": status_val},
+        )
+        return Response(FarmerProfileSerializer(profile).data)
