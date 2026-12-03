@@ -187,3 +187,100 @@ class CropRecommendationViewSet(viewsets.ModelViewSet):
             rows,
             notes=" ".join(rec.limitations) if rec.limitations else "Generated from trained AgriSense Crop Recommendation model.",
         )
+
+
+class YieldPredictionViewSet(viewsets.ModelViewSet):
+    serializer_class = YieldPredictionSerializer
+    permission_classes = [
+        require_roles(
+            RoleCode.SUPER_ADMIN,
+            RoleCode.PLATFORM_ADMIN,
+            RoleCode.AGRONOMIST,
+            RoleCode.FIELD_OFFICER,
+            RoleCode.FARMER,
+        )
+    ]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = YieldPrediction.objects.select_related("user", "farm").all()
+        if user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.AGRONOMIST):
+            return qs
+        if user.has_role(RoleCode.FIELD_OFFICER):
+            farmer_ids = FarmAssignment.objects.filter(
+                field_officer=user, is_active=True
+            ).values_list("farmer__user_id", flat=True)
+            return qs.filter(user_id__in=farmer_ids)
+        return qs.filter(user=user)
+
+    def create(self, request, *args, **kwargs):
+        farm = _validate_farm_access(request.user, request.data.get("farm"))
+        required = ["crop", "N", "P", "K", "ph", "rainfall", "temperature", "humidity"]
+        missing = [f for f in required if request.data.get(f) in (None, "")]
+        if missing:
+            raise ValidationError(f"Missing required yield prediction parameters: {missing}")
+
+        t0 = time.perf_counter()
+        result = predict_yield(request.data)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        yp = YieldPrediction.objects.create(
+            user=request.user,
+            farm=farm,
+            crop_name=result["crop"],
+            season=request.data.get("season", "Kharif"),
+            area_ha=result["area_ha"],
+            input_params={
+                k: request.data.get(k)
+                for k in ["state", "crop", "season", "soil_type", "N", "P", "K", "ph", "rainfall", "temperature", "humidity", "irrigation_available", "area_ha"]
+            },
+            predicted_yield_t_per_ha=result["predicted_yield_t_per_ha"],
+            estimated_total_tonnes=result["estimated_total_production_tonnes"],
+            confidence_interval=result["confidence_interval_90_t_per_ha"],
+            historical_regional_yield=result["historical_regional_yield_t_per_ha"],
+            influencing_factors=result["influencing_factors"],
+            limitations=result["limitations"],
+            model_name=result["model_name"],
+            model_version=result["model_version"],
+        )
+        mv = ModelVersion.objects.filter(ml_model__task_type="YIELD_PREDICTION", status="APPROVED_DEPLOYED").first()
+        PredictionLog.objects.create(
+            model_version=mv,
+            user=request.user,
+            task_type="YIELD_PREDICTION",
+            latency_ms=latency_ms,
+            input_summary={"crop": yp.crop_name, "yield_t_ha": yp.predicted_yield_t_per_ha},
+        )
+        log_audit_event(
+            request,
+            action="YIELD_PREDICTION_GENERATED",
+            resource_type="YieldPrediction",
+            resource_id=str(yp.id),
+            details={"crop": yp.crop_name, "yield_t_ha": yp.predicted_yield_t_per_ha},
+        )
+        payload = YieldPredictionSerializer(yp).data
+        payload["disclaimer"] = result["disclaimer"]
+        return Response(payload, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"])
+    def export_report(self, request, pk=None):
+        yp = self.get_object()
+        fmt = request.query_params.get("format", "pdf").lower()
+        rows = [
+            ["Crop & Season", f"{yp.crop_name} ({yp.season})"],
+            ["Farm Area", f"{yp.area_ha} ha"],
+            ["Predicted Yield (Estimate)", f"{yp.predicted_yield_t_per_ha} tonnes/ha"],
+            ["90% Uncertainty Band", f"{yp.confidence_interval[0]} - {yp.confidence_interval[1]} tonnes/ha" if len(yp.confidence_interval) == 2 else "N/A"],
+            ["Estimated Total Production", f"{yp.estimated_total_tonnes} tonnes"],
+            ["Historical Regional Reference", f"{yp.historical_regional_yield} tonnes/ha"],
+            ["ML Model", f"{yp.model_name} ({yp.model_version})"],
+        ]
+        if fmt == "csv":
+            return build_csv_response(f"yield_pred_{yp.id}.csv", ["Metric", "Estimate"], rows)
+        return build_pdf_response(
+            f"yield_pred_{yp.id}.pdf",
+            f"Crop Yield Prediction Estimate — {yp.crop_name}",
+            "Note: Statistical ML estimate only — not a guaranteed harvest outcome.",
+            ["Metric", "Value"],
+            rows,
+        )
