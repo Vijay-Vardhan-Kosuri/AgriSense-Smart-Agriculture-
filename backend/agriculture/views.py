@@ -407,3 +407,26 @@ class WeatherIntelligenceView(APIView):
         )
         data["available_districts"] = sorted(DISTRICT_CLIMATE_REF.keys())
         return Response(data)
+
+
+class CropViewSet(viewsets.ModelViewSet):
+    queryset = Crop.objects.prefetch_related("seasons").all()
+    serializer_class = CropSerializer
+    filterset_fields = ["category"]
+    search_fields = ["name", "name_te", "botanical_name", "growing_seasons"]
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve"}:
+            return [AllowAny()]
+        return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)()]
+
+
+class CropSeasonViewSet(viewsets.ModelViewSet):
+    queryset = CropSeason.objects.select_related("crop").all()
+    serializer_class = CropSeasonSerializer
+    filterset_fields = ["season_name", "state", "crop"]
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve"}:
+            return [AllowAny()]
+        return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)()]
