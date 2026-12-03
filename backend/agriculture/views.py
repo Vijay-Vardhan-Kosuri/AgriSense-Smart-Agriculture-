@@ -377,3 +377,33 @@ class SoilRecordViewSet(viewsets.ModelViewSet):
             rows,
             notes="; ".join(rec.suitability_summary.get("recommendations", [])),
         )
+
+
+class WeatherIntelligenceView(APIView):
+    def get_permissions(self):
+        return [AllowAny()]
+
+    def get(self, request):
+        farm_id = request.query_params.get("farm_id")
+        state = request.query_params.get("state", "Telangana")
+        district = request.query_params.get("district", "Warangal")
+        lat = request.query_params.get("lat")
+        lon = request.query_params.get("lon")
+
+        if farm_id and request.user.is_authenticated:
+            farm = _get_accessible_farms(request.user).filter(id=farm_id).first()
+            if not farm:
+                raise PermissionDenied("Cannot access weather for an unauthorized farm.")
+            state = farm.farmer.state
+            district = farm.farmer.district
+            lat = farm.latitude
+            lon = farm.longitude
+
+        data = fetch_weather_for_location(
+            state=state,
+            district=district,
+            lat=float(lat) if lat is not None else None,
+            lon=float(lon) if lon is not None else None,
+        )
+        data["available_districts"] = sorted(DISTRICT_CLIMATE_REF.keys())
+        return Response(data)
