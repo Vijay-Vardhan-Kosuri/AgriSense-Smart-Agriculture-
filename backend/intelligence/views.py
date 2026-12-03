@@ -482,3 +482,111 @@ class CommodityPriceViewSet(viewsets.ModelViewSet):
             qs = qs.filter(market_id=market_id)
         qs = qs.order_by("price_date")[:120]
         return Response(CommodityPriceSerializer(qs, many=True).data)
+
+    @action(detail=False, methods=["get"])
+    def forecast(self, request):
+        commodity = request.query_params.get("commodity", "Cotton")
+        market_id = request.query_params.get("market")
+        horizon = min(30, max(3, int(request.query_params.get("days", 14))))
+
+        qs = CommodityPrice.objects.select_related("market").filter(commodity__icontains=commodity)
+        if market_id:
+            qs = qs.filter(market_id=market_id)
+        else:
+            first_price = qs.first()
+            if first_price:
+                qs = qs.filter(market=first_price.market)
+
+        history = list(qs.order_by("price_date"))
+        if len(history) < 14:
+            return Response({"detail": "Need at least 14 historical price points to generate a forecast."}, status=400)
+
+        market = history[-1].market
+        prices_float = [float(p.modal_price_inr) for p in history]
+        forecasts = forecast_series(
+            history_prices=prices_float,
+            last_date_str=history[-1].price_date.isoformat(),
+            commodity=history[-1].commodity,
+            state=market.state,
+            horizon_days=horizon,
+        )
+        return Response({
+            "market": MarketSerializer(market).data,
+            "commodity": history[-1].commodity,
+            "historical_actual": [
+                {
+                    "date": p.price_date.isoformat(),
+                    "modal_price_inr": float(p.modal_price_inr),
+                    "min_price_inr": float(p.min_price_inr),
+                    "max_price_inr": float(p.max_price_inr),
+                    "price_type": p.price_type,
+                }
+                for p in history[-30:]
+            ],
+            "forecasted_future": forecasts,
+            "disclaimer": "Forecasted prices are statistical ML projections — never actual mandi auction quotes.",
+        })
+
+    @action(detail=False, methods=["post"], permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.MARKET_ANALYST)])
+    def import_csv(self, request):
+        csv_file = request.FILES.get("file")
+        if not csv_file:
+            raise ValidationError("CSV file is required.")
+        df = pd.read_csv(csv_file)
+        required = {"market_name", "state", "district", "commodity", "price_date", "min_price_inr", "max_price_inr", "modal_price_inr"}
+        if not required.issubset(set(df.columns)):
+            raise ValidationError(f"CSV must contain columns: {sorted(required)}")
+        imported = 0
+        for _, row in df.head(500).iterrows():
+            mkt, _ = Market.objects.get_or_create(
+                name=str(row["market_name"]),
+                defaults={"state": str(row["state"]), "district": str(row["district"])},
+            )
+            CommodityPrice.objects.update_or_create(
+                market=mkt,
+                commodity=str(row["commodity"]),
+                price_date=pd.to_datetime(row["price_date"]).date(),
+                variety=str(row.get("variety", "FAQ")),
+                defaults={
+                    "min_price_inr": float(row["min_price_inr"]),
+                    "max_price_inr": float(row["max_price_inr"]),
+                    "modal_price_inr": float(row["modal_price_inr"]),
+                    "arrivals_tonnes": float(row.get("arrivals_tonnes", 0)),
+                    "price_type": "ACTUAL_REPORTED",
+                    "data_source": "ANALYST_CSV_IMPORT",
+                    "recorded_by": request.user,
+                },
+            )
+            imported += 1
+        return Response({"imported_rows": imported}, status=201)
+
+    @action(detail=False, methods=["get"])
+    def export_comparison(self, request):
+        fmt = request.query_params.get("format", "csv").lower()
+        commodity = request.query_params.get("commodity", "")
+        qs = CommodityPrice.objects.select_related("market").order_by("-price_date")
+        if commodity:
+            qs = qs.filter(commodity__icontains=commodity)
+        rows = [
+            [
+                p.price_date.isoformat(),
+                p.market.name,
+                p.market.state,
+                p.commodity,
+                f"INR {p.min_price_inr}",
+                f"INR {p.modal_price_inr}",
+                f"INR {p.max_price_inr}",
+                p.price_type,
+            ]
+            for p in qs[:60]
+        ]
+        headers = ["Date", "Market", "State", "Commodity", "Min", "Modal", "Max", "Type"]
+        if fmt == "pdf":
+            return build_pdf_response(
+                "mandi_price_comparison.pdf",
+                "Mandi Market Price Comparison Report",
+                "Distinguishing actual reported mandi prices from estimated series.",
+                headers,
+                rows,
+            )
+        return build_csv_response("mandi_price_comparison.csv", headers, rows)
