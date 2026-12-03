@@ -469,3 +469,53 @@ class UserManagementViewSet(viewsets.ModelViewSet):
             details={"is_active": target.is_active},
         )
         return Response(UserSummarySerializer(target).data)
+
+
+class NotificationViewSet(viewsets.ModelViewSet):
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated]
+    http_method_names = ["get", "post", "patch", "head", "options"]
+
+    def get_queryset(self):
+        return Notification.objects.filter(recipient=self.request.user)
+
+    @action(detail=True, methods=["post"])
+    def mark_read(self, request, pk=None):
+        notif = self.get_object()
+        notif.is_read = True
+        notif.save(update_fields=["is_read"])
+        return Response(NotificationSerializer(notif).data)
+
+    @action(detail=False, methods=["post"])
+    def mark_all_read(self, request):
+        updated = self.get_queryset().filter(is_read=False).update(is_read=True)
+        return Response({"marked_read": updated})
+
+    @action(detail=False, methods=["post"], permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN)])
+    def broadcast(self, request):
+        title = request.data.get("title", "").strip()
+        message = request.data.get("message", "").strip()
+        target_role = request.data.get("role_code")
+        if not title or not message:
+            return Response({"detail": "Title and message are required."}, status=400)
+        users = User.objects.filter(is_active=True)
+        if target_role:
+            users = users.filter(user_roles__role__code=target_role)
+        notifs = [
+            Notification(
+                recipient=u,
+                title=title,
+                message=message,
+                category="ANNOUNCEMENT",
+                severity=request.data.get("severity", "INFO"),
+            )
+            for u in users.distinct()
+        ]
+        Notification.objects.bulk_create(notifs)
+        log_audit_event(
+            request,
+            action="NOTIFICATION_BROADCAST",
+            resource_type="Notification",
+            details={"recipients": len(notifs), "role_filter": target_role or "ALL"},
+        )
+        return Response({"sent_count": len(notifs)}, status=201)
