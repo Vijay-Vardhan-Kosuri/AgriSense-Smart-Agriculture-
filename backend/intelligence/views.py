@@ -284,3 +284,138 @@ class YieldPredictionViewSet(viewsets.ModelViewSet):
             ["Metric", "Value"],
             rows,
         )
+
+
+class DiseaseDetectionViewSet(viewsets.ModelViewSet):
+    serializer_class = DiseaseDetectionSerializer
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    permission_classes = [
+        require_roles(
+            RoleCode.SUPER_ADMIN,
+            RoleCode.PLATFORM_ADMIN,
+            RoleCode.AGRONOMIST,
+            RoleCode.FIELD_OFFICER,
+            RoleCode.FARMER,
+        )
+    ]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = DiseaseDetection.objects.select_related("user", "farm").all()
+        if user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.AGRONOMIST):
+            return qs
+        if user.has_role(RoleCode.FIELD_OFFICER):
+            farmer_ids = FarmAssignment.objects.filter(
+                field_officer=user, is_active=True
+            ).values_list("farmer__user_id", flat=True)
+            return qs.filter(user_id__in=farmer_ids)
+        return qs.filter(user=user)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        farm = _validate_farm_access(request.user, request.data.get("farm"))
+
+        instance = serializer.save(
+            user=request.user,
+            farm=farm,
+            detected_crop="Pending",
+            possible_condition="Pending",
+            confidence_percent=0.0,
+            model_name="Pending",
+            model_version="v1.0.0",
+        )
+
+        t0 = time.perf_counter()
+        result = predict_disease(Path(instance.leaf_image.path))
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        instance.detected_crop = result["detected_crop"]
+        instance.possible_condition = result["possible_condition"]
+        instance.is_healthy = result["is_healthy"]
+        instance.confidence_percent = result["confidence_percent"]
+        instance.top_predictions = result["top_predictions"]
+        instance.image_quality = result["image_quality"]
+        instance.uncertainty_warning = result["uncertainty_warning"]
+        instance.review_requested = result["requires_expert_review"]
+        instance.model_name = result["model_name"]
+        instance.model_version = result["model_version"]
+        instance.save()
+
+        mv = ModelVersion.objects.filter(ml_model__task_type="DISEASE_DETECTION", status="APPROVED_DEPLOYED").first()
+        PredictionLog.objects.create(
+            model_version=mv,
+            user=request.user,
+            task_type="DISEASE_DETECTION",
+            latency_ms=latency_ms,
+            confidence_score=result["confidence_percent"],
+            input_summary={"crop": instance.detected_crop, "condition": instance.possible_condition},
+        )
+        log_audit_event(
+            request,
+            action="DISEASE_DETECTION_RUN",
+            resource_type="DiseaseDetection",
+            resource_id=str(instance.id),
+            details={"condition": instance.possible_condition, "confidence": instance.confidence_percent},
+        )
+        data = DiseaseDetectionSerializer(instance, context={"request": request}).data
+        data["disclaimer"] = result["disclaimer"]
+        return Response(data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def request_review(self, request, pk=None):
+        det = self.get_object()
+        det.review_requested = True
+        det.save(update_fields=["review_requested"])
+        return Response(DiseaseDetectionSerializer(det, context={"request": request}).data)
+
+    @action(detail=True, methods=["post"], permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)])
+    def agronomist_review(self, request, pk=None):
+        det = self.get_object()
+        det.agronomist_reviewed = True
+        det.reviewed_by = request.user
+        det.agronomist_notes = request.data.get("agronomist_notes", "")
+        if request.data.get("confirmed_condition"):
+            det.possible_condition = request.data["confirmed_condition"]
+        det.save()
+        Notification.objects.create(
+            recipient=det.user,
+            title=f"Agronomist Review: {det.detected_crop}",
+            message=f"Agronomist {request.user.full_name} reviewed your leaf scan: {det.agronomist_notes or det.possible_condition}",
+            category="DISEASE_UPDATE",
+            link="/app/disease-detection",
+        )
+        return Response(DiseaseDetectionSerializer(det, context={"request": request}).data)
+
+    @action(detail=True, methods=["get"])
+    def export_report(self, request, pk=None):
+        det = self.get_object()
+        fmt = request.query_params.get("format", "pdf").lower()
+        rows = [
+            ["Detected Crop", det.detected_crop],
+            ["Possible Condition", det.possible_condition],
+            ["Confidence", f"{det.confidence_percent}%"],
+            ["Healthy Leaf", "Yes" if det.is_healthy else "No"],
+            ["Agronomist Reviewed", "Yes" if det.agronomist_reviewed else "Pending"],
+            ["Agronomist Notes", det.agronomist_notes or "Not reviewed yet"],
+        ]
+        if fmt == "csv":
+            return build_csv_response(f"disease_scan_{det.id}.csv", ["Field", "Result"], rows)
+        return build_pdf_response(
+            f"disease_scan_{det.id}.pdf",
+            f"Plant Leaf Disease Screening — {det.detected_crop}",
+            "Disclaimer: Automated computer-vision screening only; consult a certified agronomist before chemical spraying.",
+            ["Attribute", "Screening Output"],
+            rows,
+            notes=det.uncertainty_warning or "Standard screening confidence.",
+        )
+
+
+class DiseaseKnowledgeViewSet(viewsets.ModelViewSet):
+    queryset = DiseaseKnowledge.objects.all()
+    serializer_class = DiseaseKnowledgeSerializer
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve"}:
+            return [AllowAny()]
+        return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)()]
