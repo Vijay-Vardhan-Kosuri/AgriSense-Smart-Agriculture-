@@ -430,3 +430,96 @@ class CropSeasonViewSet(viewsets.ModelViewSet):
         if self.action in {"list", "retrieve"}:
             return [AllowAny()]
         return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)()]
+
+
+class IrrigationRecommendationViewSet(viewsets.ModelViewSet):
+    serializer_class = IrrigationRecommendationSerializer
+    permission_classes = [
+        require_roles(
+            RoleCode.SUPER_ADMIN,
+            RoleCode.PLATFORM_ADMIN,
+            RoleCode.AGRONOMIST,
+            RoleCode.FIELD_OFFICER,
+            RoleCode.FARMER,
+        )
+    ]
+
+    def get_queryset(self):
+        farms = _get_accessible_farms(self.request.user)
+        return IrrigationRecommendation.objects.select_related("farm__farmer__user").filter(farm__in=farms)
+
+    def create(self, request, *args, **kwargs):
+        farm_id = request.data.get("farm")
+        farm = _get_accessible_farms(request.user).filter(id=farm_id).first()
+        if not farm:
+            raise PermissionDenied("Invalid or unauthorized farm for irrigation recommendation.")
+
+        try:
+            advice = compute_irrigation_advice(request.data)
+        except ValueError as exc:
+            raise ValidationError(str(exc))
+
+        rec = IrrigationRecommendation.objects.create(
+            farm=farm,
+            requested_by=request.user,
+            crop_name=request.data["crop_name"],
+            growth_stage=request.data["growth_stage"],
+            soil_moisture_percent=float(request.data["soil_moisture_percent"]),
+            soil_type=request.data["soil_type"],
+            temperature_c=float(request.data["temperature_c"]),
+            humidity_percent=float(request.data["humidity_percent"]),
+            rainfall_history_mm=float(request.data.get("rainfall_history_mm") or 0.0),
+            forecast_rainfall_mm=float(request.data.get("forecast_rainfall_mm") or 0.0),
+            irrigation_method=request.data.get("irrigation_method", farm.irrigation_type),
+            water_availability=request.data.get("water_availability", farm.water_availability),
+            requirement_level=advice["requirement_level"],
+            recommended_timing=advice["recommended_timing"],
+            estimated_water_mm=advice["estimated_water_mm"],
+            estimated_water_liters_per_ha=advice["estimated_water_liters_per_ha"],
+            rainfall_adjustment_note=advice["rainfall_adjustment_note"],
+            conservation_tips=advice["conservation_tips"],
+        )
+        log_audit_event(
+            request,
+            action="IRRIGATION_RECOMMENDED",
+            resource_type="IrrigationRecommendation",
+            resource_id=str(rec.id),
+            details={"level": rec.requirement_level, "water_mm": rec.estimated_water_mm},
+        )
+        data = IrrigationRecommendationSerializer(rec).data
+        data["diagnostics"] = advice["diagnostics"]
+        return Response(data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)])
+    def review(self, request, pk=None):
+        rec = self.get_object()
+        rec.agronomist_reviewed = True
+        rec.reviewed_by = request.user
+        rec.review_notes = request.data.get("review_notes", "")
+        rec.save()
+        return Response(IrrigationRecommendationSerializer(rec).data)
+
+    @action(detail=True, methods=["get"])
+    def export_report(self, request, pk=None):
+        rec = self.get_object()
+        fmt = request.query_params.get("format", "pdf").lower()
+        rows = [
+            ["Farm", rec.farm.farm_name],
+            ["Crop & Growth Stage", f"{rec.crop_name} ({rec.growth_stage})"],
+            ["Soil Moisture / Type", f"{rec.soil_moisture_percent}% ({rec.soil_type})"],
+            ["Temp / Humidity", f"{rec.temperature_c}°C / {rec.humidity_percent}%"],
+            ["Rainfall (Past / Forecast)", f"{rec.rainfall_history_mm} mm / {rec.forecast_rainfall_mm} mm"],
+            ["Requirement Level", rec.requirement_level],
+            ["Estimated Water Needed", f"{rec.estimated_water_mm} mm ({int(rec.estimated_water_liters_per_ha):,} L/ha)"],
+            ["Recommended Timing", rec.recommended_timing],
+        ]
+        if fmt == "csv":
+            return build_csv_response(f"irrigation_{rec.id}.csv", ["Metric", "Value"], rows)
+        return build_pdf_response(
+            f"irrigation_{rec.id}.pdf",
+            f"Smart Irrigation Report — {rec.crop_name}",
+            f"Farm: {rec.farm.farm_name} | Method: {rec.irrigation_method}",
+            ["Parameter", "Assessment"],
+            rows,
+            notes=rec.rainfall_adjustment_note,
+        )
