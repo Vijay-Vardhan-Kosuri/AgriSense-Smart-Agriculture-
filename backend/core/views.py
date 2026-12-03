@@ -296,3 +296,33 @@ class MeView(APIView):
             resource_id=str(request.user.id),
         )
         return Response(UserSummarySerializer(request.user).data)
+
+
+class RoleViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Role.objects.all()
+    serializer_class = RoleSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN)]
+
+    @action(detail=True, methods=["post"], permission_classes=[IsSuperAdmin])
+    def set_permissions(self, request, pk=None):
+        role = self.get_object()
+        perm_codes = request.data.get("permission_codes", [])
+        if not isinstance(perm_codes, list):
+            return Response({"detail": "permission_codes must be a list."}, status=400)
+        perms = Permission.objects.filter(code__in=perm_codes)
+        RolePermission.objects.filter(role=role).delete()
+        RolePermission.objects.bulk_create([RolePermission(role=role, permission=p) for p in perms])
+        log_audit_event(
+            request,
+            action="ROLE_PERMISSIONS_UPDATED",
+            resource_type="Role",
+            resource_id=role.code,
+            details={"permission_codes": perm_codes},
+        )
+        return Response(RoleSerializer(role).data)
+
+
+class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Permission.objects.all()
+    serializer_class = PermissionSerializer
+    permission_classes = [IsSuperAdmin]
