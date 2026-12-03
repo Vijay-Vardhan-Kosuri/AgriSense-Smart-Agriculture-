@@ -575,3 +575,36 @@ class SupportTicketViewSet(viewsets.ModelViewSet):
         if not request.user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN):
             return Response({"detail": "Only administrators can update ticket status."}, status=403)
         return super().partial_update(request, *args, **kwargs)
+
+
+class AuditLogViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = AuditLog.objects.all()
+    serializer_class = AuditLogSerializer
+    permission_classes = [IsSuperAdmin]
+    filterset_fields = ["action", "resource_type", "status", "actor_role"]
+    search_fields = ["actor_email", "action", "resource_type", "resource_id"]
+
+
+class SystemConfigurationViewSet(viewsets.ModelViewSet):
+    queryset = SystemConfiguration.objects.all()
+    serializer_class = SystemConfigurationSerializer
+    permission_classes = [IsSuperAdmin]
+    filterset_fields = ["category"]
+
+    def perform_create(self, serializer):
+        obj = serializer.save(updated_by=self.request.user)
+        log_audit_event(
+            self.request,
+            action="SYSTEM_CONFIG_CREATED",
+            resource_type="SystemConfiguration",
+            resource_id=obj.key,
+        )
+
+    def perform_update(self, serializer):
+        obj = serializer.save(updated_by=self.request.user)
+        log_audit_event(
+            self.request,
+            action="SYSTEM_CONFIG_UPDATED",
+            resource_type="SystemConfiguration",
+            resource_id=obj.key,
+        )
