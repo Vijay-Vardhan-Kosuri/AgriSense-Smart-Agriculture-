@@ -189,3 +189,110 @@ class LoginView(APIView):
                 "user": UserSummarySerializer(user).data,
             }
         )
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        refresh_token = request.data.get("refresh")
+        if refresh_token:
+            try:
+                token = RefreshToken(refresh_token)
+                token.blacklist()
+            except Exception:
+                pass
+        log_audit_event(
+            request,
+            action="LOGOUT",
+            resource_type="Auth",
+            resource_id=str(request.user.id),
+        )
+        return Response({"detail": "Logged out successfully."})
+
+
+class ForgotPasswordView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        email = str(request.data.get("email", "")).lower().strip()
+        user = User.objects.filter(email=email, is_active=True).first()
+        reset_preview_token = None
+        if user:
+            token_obj = PasswordResetToken.objects.create(
+                user=user,
+                expires_at=timezone.now() + timedelta(hours=1),
+            )
+            send_mail(
+                subject="AgriSense Intelligence Password Reset",
+                message=f"Use this password reset token within 1 hour: {token_obj.token}",
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                fail_silently=True,
+            )
+            log_audit_event(
+                request,
+                action="PASSWORD_RESET_REQUESTED",
+                resource_type="User",
+                resource_id=str(user.id),
+                actor=user,
+            )
+            if settings.DEBUG:
+                reset_preview_token = str(token_obj.token)
+
+        payload = {"detail": "If an active account exists for this email, reset instructions have been issued."}
+        if reset_preview_token:
+            payload["dev_reset_token"] = reset_preview_token
+        return Response(payload)
+
+
+class ResetPasswordView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        token_val = request.data.get("token")
+        new_password = request.data.get("new_password", "")
+        if not token_val or len(new_password) < 8:
+            return Response(
+                {"detail": "Valid reset token and a password of at least 8 characters are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        token_obj = PasswordResetToken.objects.filter(token=token_val).select_related("user").first()
+        if not token_obj or not token_obj.is_valid():
+            return Response({"detail": "Reset token is invalid or expired."}, status=status.HTTP_400_BAD_REQUEST)
+
+        user = token_obj.user
+        user.set_password(new_password)
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        user.save()
+
+        token_obj.used = True
+        token_obj.save(update_fields=["used"])
+        log_audit_event(
+            request,
+            action="PASSWORD_RESET_COMPLETED",
+            resource_type="User",
+            resource_id=str(user.id),
+            actor=user,
+        )
+        return Response({"detail": "Password has been reset successfully."})
+
+
+class MeView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        return Response(UserSummarySerializer(request.user).data)
+
+    def patch(self, request):
+        serializer = ProfileUpdateSerializer(request.user, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        log_audit_event(
+            request,
+            action="PROFILE_UPDATED",
+            resource_type="User",
+            resource_id=str(request.user.id),
+        )
+        return Response(UserSummarySerializer(request.user).data)
