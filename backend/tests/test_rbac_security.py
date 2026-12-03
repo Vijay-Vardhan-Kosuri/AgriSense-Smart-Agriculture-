@@ -44,3 +44,48 @@ class RBACSecurityTestCase(APITestCase):
         self.assertEqual(anon.get("/api/intelligence/dashboard-overview/").status_code, 401)
         self.assertEqual(anon.get("/api/agriculture/farms/").status_code, 401)
         self.assertEqual(anon.get("/api/core/audit-logs/").status_code, 401)
+
+    def test_privilege_escalation_blocked(self):
+        platform_admin = self._login("platformadmin@agrisense.local", "AgriPlatform@2026")
+        farmer_client = self._login("farmer@agrisense.local", "AgriFarmer@2026")
+        ml_admin = self._login("mldataadmin@agrisense.local", "AgriML@2026")
+
+        users_res = platform_admin.get("/api/core/users/")
+        self.assertEqual(users_res.status_code, 200)
+        emails = [u["email"] for u in users_res.data["results"]]
+        self.assertNotIn("superadmin@agrisense.local", emails)
+
+        create_sa = platform_admin.post(
+            "/api/core/users/",
+            {
+                "email": "roguesa@agrisense.local",
+                "full_name": "Rogue SA",
+                "password": "StrongPassword@2026",
+                "role_code": "SUPER_ADMIN",
+            },
+            format="json",
+        )
+        self.assertEqual(create_sa.status_code, 403)
+        self.assertEqual(platform_admin.get("/api/core/audit-logs/").status_code, 403)
+
+        self.assertEqual(farmer_client.get("/api/core/users/").status_code, 403)
+        self.assertEqual(farmer_client.get("/api/intelligence/datasets/").status_code, 403)
+        self.assertEqual(farmer_client.get("/api/core/audit-logs/").status_code, 403)
+
+        pending_mv = ModelVersion.objects.filter(status="PENDING_APPROVAL").first()
+        self.assertIsNotNone(pending_mv)
+        ml_approve = ml_admin.post(
+            f"/api/intelligence/model-versions/{pending_mv.id}/approve_deployment/",
+            {"decision": "APPROVE"},
+            format="json",
+        )
+        self.assertEqual(ml_approve.status_code, 403)
+
+        super_admin = self._login("superadmin@agrisense.local", "AgriSuper@2026")
+        sa_approve = super_admin.post(
+            f"/api/intelligence/model-versions/{pending_mv.id}/approve_deployment/",
+            {"decision": "APPROVE"},
+            format="json",
+        )
+        self.assertEqual(sa_approve.status_code, 200)
+        self.assertEqual(sa_approve.data["status"], "APPROVED_DEPLOYED")
