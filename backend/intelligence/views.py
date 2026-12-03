@@ -419,3 +419,66 @@ class DiseaseKnowledgeViewSet(viewsets.ModelViewSet):
         if self.action in {"list", "retrieve"}:
             return [AllowAny()]
         return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.AGRONOMIST)()]
+
+
+class MarketViewSet(viewsets.ModelViewSet):
+    queryset = Market.objects.all()
+    serializer_class = MarketSerializer
+    filterset_fields = ["state", "district"]
+    search_fields = ["name", "district", "state"]
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve"}:
+            return [AllowAny()]
+        return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.MARKET_ANALYST)()]
+
+
+class CommodityPriceViewSet(viewsets.ModelViewSet):
+    queryset = CommodityPrice.objects.select_related("market").all()
+    serializer_class = CommodityPriceSerializer
+    filterset_fields = ["commodity", "market", "market__state", "market__district", "price_type", "price_date"]
+    search_fields = ["commodity", "market__name", "market__district", "market__state"]
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve", "latest_highlights", "trend", "forecast", "export_comparison"}:
+            return [AllowAny()]
+        return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.MARKET_ANALYST)()]
+
+    def perform_create(self, serializer):
+        obj = serializer.save(recorded_by=self.request.user)
+        log_audit_event(
+            self.request,
+            action="MANDI_PRICE_RECORDED",
+            resource_type="CommodityPrice",
+            resource_id=str(obj.id),
+            details={"commodity": obj.commodity, "modal_inr": str(obj.modal_price_inr)},
+        )
+
+    @action(detail=False, methods=["get"])
+    def latest_highlights(self, request):
+        """Return latest reported prices per market+commodity for homepage & market cards."""
+        latest_date = CommodityPrice.objects.aggregate(max_d=Max("price_date"))["max_d"]
+        qs = CommodityPrice.objects.select_related("market")
+        if latest_date:
+            qs = qs.filter(price_date=latest_date)
+        state = request.query_params.get("state")
+        commodity = request.query_params.get("commodity")
+        if state:
+            qs = qs.filter(market__state__iexact=state)
+        if commodity:
+            qs = qs.filter(commodity__icontains=commodity)
+        return Response({
+            "latest_date": latest_date.isoformat() if latest_date else None,
+            "data_freshness": "HISTORICAL_REFERENCE_DATASET" if not settings.AGMARKNET_API_KEY else "AGMARKNET_LIVE",
+            "results": CommodityPriceSerializer(qs[:30], many=True).data,
+        })
+
+    @action(detail=False, methods=["get"])
+    def trend(self, request):
+        commodity = request.query_params.get("commodity", "Cotton")
+        market_id = request.query_params.get("market")
+        qs = CommodityPrice.objects.select_related("market").filter(commodity__icontains=commodity)
+        if market_id:
+            qs = qs.filter(market_id=market_id)
+        qs = qs.order_by("price_date")[:120]
+        return Response(CommodityPriceSerializer(qs, many=True).data)
