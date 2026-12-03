@@ -326,3 +326,146 @@ class PermissionViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Permission.objects.all()
     serializer_class = PermissionSerializer
     permission_classes = [IsSuperAdmin]
+
+
+class UserManagementViewSet(viewsets.ModelViewSet):
+    serializer_class = UserSummarySerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN)]
+    filterset_fields = ["is_active", "is_verified", "state", "district"]
+    search_fields = ["email", "full_name", "mobile_number"]
+
+    def get_queryset(self):
+        user = self.request.user
+        qs = User.objects.prefetch_related("user_roles__role").all()
+        role_filter = self.request.query_params.get("role")
+        if role_filter:
+            qs = qs.filter(user_roles__role__code=role_filter)
+        if user.has_role(RoleCode.SUPER_ADMIN):
+            return qs.distinct()
+        # PLATFORM_ADMIN cannot view/manipulate SUPER_ADMIN accounts
+        return qs.exclude(user_roles__role__code=RoleCode.SUPER_ADMIN).distinct()
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        serializer = AdminCreateUserSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        target_role_code = data["role_code"]
+
+        # Privilege escalation prevention
+        if target_role_code in {RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.ML_DATA_ADMIN, RoleCode.MARKET_ANALYST}:
+            if not request.user.has_role(RoleCode.SUPER_ADMIN):
+                return Response(
+                    {"detail": f"Only Super Admin can create accounts with role '{target_role_code}'."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+        new_user = User.objects.create_user(
+            email=data["email"],
+            password=data["password"],
+            full_name=data["full_name"],
+            mobile_number=data.get("mobile_number", ""),
+            preferred_language=data.get("preferred_language", "en"),
+            state=data.get("state", ""),
+            district=data.get("district", ""),
+            is_active=True,
+            is_verified=data.get("is_verified", True),
+        )
+        role_obj = Role.objects.get(code=target_role_code)
+        UserRole.objects.create(user=new_user, role=role_obj, assigned_by=request.user)
+
+        if target_role_code == RoleCode.FARMER:
+            from agriculture.models import FarmerProfile
+
+            FarmerProfile.objects.get_or_create(
+                user=new_user,
+                defaults={
+                    "state": data.get("state") or "Telangana",
+                    "district": data.get("district") or "Warangal",
+                },
+            )
+
+        log_audit_event(
+            request,
+            action="USER_CREATED_BY_ADMIN",
+            resource_type="User",
+            resource_id=str(new_user.id),
+            details={"email": new_user.email, "role": target_role_code},
+        )
+        return Response(UserSummarySerializer(new_user).data, status=status.HTTP_201_CREATED)
+
+    def _guard_target_modification(self, actor: User, target: User) -> Response | None:
+        if target.has_role(RoleCode.SUPER_ADMIN) and not actor.has_role(RoleCode.SUPER_ADMIN):
+            return Response(
+                {"detail": "Platform Admin cannot modify or deactivate Super Admin accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        if target.has_role(RoleCode.PLATFORM_ADMIN) and not actor.has_role(RoleCode.SUPER_ADMIN) and actor != target:
+            return Response(
+                {"detail": "Only Super Admin can modify Platform Admin accounts."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return None
+
+    def partial_update(self, request, *args, **kwargs):
+        target = self.get_object()
+        guard = self._guard_target_modification(request.user, target)
+        if guard:
+            return guard
+        allowed = {"full_name", "mobile_number", "preferred_language", "state", "district", "is_active", "is_verified"}
+        for field in allowed:
+            if field in request.data:
+                setattr(target, field, request.data[field])
+        target.save()
+        log_audit_event(
+            request,
+            action="USER_UPDATED_BY_ADMIN",
+            resource_type="User",
+            resource_id=str(target.id),
+            details={"fields": list(set(request.data.keys()) & allowed)},
+        )
+        return Response(UserSummarySerializer(target).data)
+
+    @action(detail=True, methods=["post"])
+    def assign_role(self, request, pk=None):
+        target = self.get_object()
+        role_code = request.data.get("role_code")
+        if role_code not in RoleCode.values:
+            return Response({"detail": "Invalid role_code."}, status=400)
+
+        # Strictly block non-SuperAdmin from assigning SUPER_ADMIN or PLATFORM_ADMIN or touching SUPER_ADMIN
+        if target.has_role(RoleCode.SUPER_ADMIN) and not request.user.has_role(RoleCode.SUPER_ADMIN):
+            return Response({"detail": "Forbidden: Cannot modify Super Admin roles."}, status=403)
+        if role_code in {RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN} and not request.user.has_role(RoleCode.SUPER_ADMIN):
+            return Response({"detail": f"Only Super Admin can assign the {role_code} role."}, status=403)
+
+        role_obj = Role.objects.get(code=role_code)
+        UserRole.objects.filter(user=target).delete()
+        UserRole.objects.create(user=target, role=role_obj, assigned_by=request.user)
+        log_audit_event(
+            request,
+            action="ROLE_ASSIGNED",
+            resource_type="User",
+            resource_id=str(target.id),
+            details={"new_role": role_code},
+        )
+        return Response(UserSummarySerializer(target).data)
+
+    @action(detail=True, methods=["post"])
+    def toggle_active(self, request, pk=None):
+        target = self.get_object()
+        guard = self._guard_target_modification(request.user, target)
+        if guard:
+            return guard
+        if target == request.user:
+            return Response({"detail": "You cannot deactivate your own active session account."}, status=400)
+        target.is_active = not target.is_active
+        target.save(update_fields=["is_active"])
+        log_audit_event(
+            request,
+            action="USER_STATUS_TOGGLED",
+            resource_type="User",
+            resource_id=str(target.id),
+            details={"is_active": target.is_active},
+        )
+        return Response(UserSummarySerializer(target).data)
