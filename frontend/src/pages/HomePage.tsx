@@ -212,6 +212,65 @@ export const HomePage: React.FC = () => {
         </nav>
       </header>
 
+      {/* 7. Large Agricultural Promotional Banner */}
+      <section className="max-w-7xl mx-auto w-full px-4 pt-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 rounded-2xl overflow-hidden border border-agri-border bg-white shadow-sm">
+          <div className="lg:col-span-7 p-7 lg:p-10 flex flex-col justify-center bg-gradient-to-br from-white to-agri-mutedGreen/45">
+            <span className="inline-flex w-fit items-center gap-1.5 rounded-full bg-agri-mutedGreen px-3 py-1 text-xs font-semibold text-agri-forest border border-agri-primary/20">
+              <Sprout className="h-3.5 w-3.5 text-agri-primary" />
+              {t.hero.badge}
+            </span>
+            <h1 className="mt-4 text-2xl sm:text-4xl font-bold text-agri-forest leading-tight">
+              {t.hero.title}
+            </h1>
+            <p className="mt-3 text-sm sm:text-base text-agri-subink leading-relaxed">
+              {t.hero.subtitle}
+            </p>
+            <div className="mt-6 flex flex-wrap gap-3">
+              <Link to={user ? "/app/crop-recommendation" : "/register"} className="agri-btn-primary px-5 py-2.5">
+                {t.hero.ctaPrimary}
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <a href="#mandi-section" className="agri-btn-secondary px-5 py-2.5">
+                {t.hero.ctaSecondary}
+              </a>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 min-h-[260px] lg:min-h-[340px] relative">
+            <SafeImage
+              src={HERO_FARM_PHOTO}
+              alt="Green Indian paddy agricultural field"
+              caption="Indian Agricultural Crop Intelligence"
+              className="w-full h-full object-cover"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 8. Quick-Access Agricultural Service Cards */}
+      <section id="services" className="max-w-7xl mx-auto w-full px-4 pt-8">
+        <h2 className="text-lg font-bold text-agri-forest mb-4">{t.sections.quickServices}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {services.map((srv) => (
+            <Link
+              key={srv.title}
+              to={srv.to}
+              className="agri-card p-4 hover:border-agri-primary transition-colors flex items-start gap-3.5 group"
+            >
+              <div className="rounded-lg bg-agri-mutedGreen p-2.5 shrink-0">{srv.icon}</div>
+              <div className="flex-1">
+                <h3 className="text-sm font-bold text-agri-forest group-hover:text-agri-primary flex items-center justify-between">
+                  {srv.title}
+                  <ArrowRight className="h-3.5 w-3.5 opacity-60 group-hover:translate-x-0.5 transition-transform" />
+                </h3>
+                <p className="mt-1 text-xs text-agri-subink">{srv.desc}</p>
+              </div>
+            </Link>
+          ))}
+        </div>
+      </section>
+
     </div>
   );
 };
