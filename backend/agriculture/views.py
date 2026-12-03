@@ -523,3 +523,29 @@ class IrrigationRecommendationViewSet(viewsets.ModelViewSet):
             rows,
             notes=rec.rainfall_adjustment_note,
         )
+
+
+class FieldInspectionViewSet(viewsets.ModelViewSet):
+    serializer_class = FieldInspectionSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.FIELD_OFFICER)]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN):
+            return FieldInspection.objects.select_related("farm__farmer__user", "field_officer").all()
+        farms = _get_accessible_farms(user)
+        return FieldInspection.objects.select_related("farm__farmer__user", "field_officer").filter(
+            farm__in=farms, field_officer=user
+        )
+
+    def perform_create(self, serializer):
+        farm = serializer.validated_data["farm"]
+        if not _get_accessible_farms(self.request.user).filter(id=farm.id).exists():
+            raise PermissionDenied("You cannot submit field inspections for unassigned farms.")
+        obj = serializer.save(field_officer=self.request.user)
+        log_audit_event(
+            self.request,
+            action="FIELD_INSPECTION_SUBMITTED",
+            resource_type="FieldInspection",
+            resource_id=str(obj.id),
+        )
