@@ -312,3 +312,9 @@ class FarmViewSet(viewsets.ModelViewSet):
             ["Attribute", "Details"],
             rows,
         )
+
+
+class FarmAssignmentViewSet(viewsets.ModelViewSet):
+    queryset = FarmAssignment.objects.select_related("field_officer", "farmer__user", "farm").all()
+    serializer_class = FarmAssignmentSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN)]
