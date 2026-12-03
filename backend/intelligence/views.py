@@ -590,3 +590,192 @@ class CommodityPriceViewSet(viewsets.ModelViewSet):
                 rows,
             )
         return build_csv_response("mandi_price_comparison.csv", headers, rows)
+
+
+class DatasetViewSet(viewsets.ModelViewSet):
+    queryset = Dataset.objects.all()
+    serializer_class = DatasetSerializer
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.ML_DATA_ADMIN)]
+
+    def create(self, request, *args, **kwargs):
+        upload = request.FILES.get("file")
+        task_type = request.data.get("task_type", "CROP_RECOMMENDATION")
+        name = request.data.get("name") or (upload.name if upload else "Uploaded Dataset")
+        if not upload:
+            raise ValidationError("Dataset CSV file is required.")
+        if not upload.name.lower().endswith(".csv"):
+            raise ValidationError("Only .csv tabular datasets are supported for upload.")
+
+        save_dir = DATASETS_DIR / "uploads"
+        save_dir.mkdir(parents=True, exist_ok=True)
+        dest = save_dir / f"{int(time.time())}_{os.path.basename(upload.name)}"
+        with open(dest, "wb") as fh:
+            for chunk in upload.chunks():
+                fh.write(chunk)
+
+        df = pd.read_csv(dest)
+        eda = inspect_dataframe(df)
+        ds = Dataset.objects.create(
+            name=name,
+            task_type=task_type,
+            file_path=str(dest),
+            row_count=eda["row_count"],
+            column_count=eda["column_count"],
+            missing_count=eda["total_missing"],
+            duplicate_count=eda["duplicate_rows"],
+            eda_summary=eda,
+            uploaded_by=request.user,
+        )
+        log_audit_event(
+            request,
+            action="DATASET_UPLOADED",
+            resource_type="Dataset",
+            resource_id=str(ds.id),
+            details={"name": name, "rows": ds.row_count},
+        )
+        return Response(DatasetSerializer(ds).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def clean(self, request, pk=None):
+        ds = self.get_object()
+        df = pd.read_csv(ds.file_path)
+        num_cols = df.select_dtypes(include="number").columns.tolist()
+        cat_cols = [c for c in df.columns if c not in num_cols]
+        cleaned, clog = clean_tabular_dataset(
+            df,
+            required_columns=list(df.columns),
+            numeric_columns=num_cols,
+            categorical_columns=cat_cols,
+            clip_outliers=True,
+        )
+        cleaned.to_csv(ds.file_path, index=False)
+        eda = inspect_dataframe(cleaned)
+        ds.row_count = eda["row_count"]
+        ds.missing_count = eda["total_missing"]
+        ds.duplicate_count = eda["duplicate_rows"]
+        ds.eda_summary = eda
+        ds.cleaning_log = clog
+        ds.save()
+        return Response(DatasetSerializer(ds).data)
+
+
+class MLModelGovernanceViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = MLModel.objects.prefetch_related("versions").all()
+    serializer_class = MLModelSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.ML_DATA_ADMIN)]
+
+
+class ModelVersionViewSet(viewsets.ModelViewSet):
+    queryset = ModelVersion.objects.select_related("ml_model", "trained_by", "approved_by").all()
+    serializer_class = ModelVersionSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.ML_DATA_ADMIN)]
+
+    @action(detail=False, methods=["get"])
+    def evaluations(self, request):
+        return Response(get_evaluation_summary())
+
+    @action(detail=False, methods=["post"])
+    def retrain(self, request):
+        task = request.data.get("task_type", "CROP_RECOMMENDATION")
+        version_tag = request.data.get("version_tag") or f"v1.{int(time.time()) % 10000}.0"
+        dataset_id = request.data.get("dataset_id")
+        ds_path = None
+        if dataset_id:
+            ds = Dataset.objects.filter(id=dataset_id).first()
+            if ds:
+                ds_path = Path(ds.file_path)
+
+        if task == "CROP_RECOMMENDATION":
+            ev = train_crop_recommendation(dataset_path=ds_path, version=version_tag)
+            ml_name = "CropRecommendationEngine"
+        elif task == "YIELD_PREDICTION":
+            ev = train_yield_prediction(dataset_path=ds_path, version=version_tag)
+            ml_name = "CropYieldRegressor"
+        elif task == "DISEASE_DETECTION":
+            ev = train_disease_model(version=version_tag)
+            ml_name = "PlantDiseaseVisionNet"
+        elif task == "PRICE_FORECASTING":
+            ev = train_price_forecasting(dataset_path=ds_path, version=version_tag)
+            ml_name = "MandiPriceForecaster"
+        else:
+            raise ValidationError("Unsupported task_type.")
+
+        clear_artifact_cache()
+        ml_model, _ = MLModel.objects.get_or_create(
+            name=ml_name,
+            defaults={"task_type": task, "algorithm": ev["selected_model"]},
+        )
+        mv = ModelVersion.objects.create(
+            ml_model=ml_model,
+            version_tag=version_tag,
+            artifact_path=ev["artifact_path"],
+            status="PENDING_APPROVAL",
+            trained_by=request.user,
+            metrics_summary=ev["model_comparison"][ev["selected_model"]],
+            model_comparison=ev["model_comparison"],
+            drift_status="HEALTHY",
+        )
+        log_audit_event(
+            request,
+            action="ML_MODEL_RETRAINED",
+            resource_type="ModelVersion",
+            resource_id=str(mv.id),
+            details={"task": task, "version": version_tag, "status": "PENDING_APPROVAL"},
+        )
+        return Response(ModelVersionSerializer(mv).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def request_deployment(self, request, pk=None):
+        mv = self.get_object()
+        mv.status = "PENDING_APPROVAL"
+        mv.save(update_fields=["status"])
+        return Response(ModelVersionSerializer(mv).data)
+
+    @action(detail=True, methods=["post"], permission_classes=[IsSuperAdmin])
+    def approve_deployment(self, request, pk=None):
+        """Strictly Super Admin only: approve or reject ML model deployment."""
+        mv = self.get_object()
+        decision = request.data.get("decision", "APPROVE").upper()
+        if decision == "REJECT":
+            mv.status = "REJECTED"
+            mv.approved_by = request.user
+            mv.approved_at = timezone.now()
+            mv.save()
+        else:
+            ModelVersion.objects.filter(
+                ml_model=mv.ml_model, status="APPROVED_DEPLOYED"
+            ).update(status="ARCHIVED")
+            mv.status = "APPROVED_DEPLOYED"
+            mv.approved_by = request.user
+            mv.approved_at = timezone.now()
+            mv.save()
+        log_audit_event(
+            request,
+            action=f"ML_DEPLOYMENT_{decision}",
+            resource_type="ModelVersion",
+            resource_id=str(mv.id),
+            details={"model": mv.ml_model.name, "version": mv.version_tag},
+        )
+        return Response(ModelVersionSerializer(mv).data)
+
+    @action(detail=True, methods=["get"], permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.ML_DATA_ADMIN)])
+    def export_evaluation(self, request, pk=None):
+        mv = self.get_object()
+        fmt = request.query_params.get("format", "pdf").lower()
+        rows = [[k, str(v)] for k, v in mv.metrics_summary.items() if k != "confusion_matrix"]
+        if fmt == "csv":
+            return build_csv_response(f"model_eval_{mv.id}.csv", ["Metric", "Value"], rows)
+        return build_pdf_response(
+            f"model_eval_{mv.id}.pdf",
+            f"ML Model Evaluation — {mv.ml_model.name} ({mv.version_tag})",
+            f"Status: {mv.status} | Drift: {mv.drift_status}",
+            ["Evaluation Metric", "Measured Result"],
+            rows,
+        )
+
+
+class PredictionLogViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = PredictionLog.objects.select_related("user", "model_version__ml_model").all()
+    serializer_class = PredictionLogSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.ML_DATA_ADMIN)]
