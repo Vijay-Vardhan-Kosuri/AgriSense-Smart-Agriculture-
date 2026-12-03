@@ -271,6 +271,82 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
+      {/* 9. Popular Crop Recommendations + 10. Seasonal Crop Insights */}
+      <section id="crop-intelligence" className="max-w-7xl mx-auto w-full px-4 pt-10 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7">
+          <div className="flex items-center justify-between mb-4">
+            <h2 className="text-lg font-bold text-agri-forest">{t.sections.popularCrops}</h2>
+            <Link to={user ? "/app/crop-recommendation" : "/login"} className="text-xs font-semibold text-agri-primary hover:underline">
+              Run Personalized ML Check →
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {filteredCrops.map((crop) => (
+              <div key={crop.id} className="agri-card p-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold text-agri-forest text-sm">
+                    {crop.name}
+                    {crop.name_te && <span className="ml-1.5 text-xs font-normal text-agri-subink">({crop.name_te})</span>}
+                  </h3>
+                  <span className="rounded bg-agri-mutedGreen px-2 py-0.5 text-[11px] font-semibold text-agri-primary">
+                    {crop.category}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-xs text-agri-subink line-clamp-2">{crop.description}</p>
+                <div className="mt-3 pt-2.5 border-t border-agri-border flex flex-wrap gap-3 text-[11px] text-agri-ink">
+                  <span><strong>Seasons:</strong> {crop.growing_seasons}</span>
+                  <span><strong>Duration:</strong> {crop.duration_days_min}-{crop.duration_days_max}d</span>
+                  <span><strong>pH:</strong> {crop.ideal_ph_min}-{crop.ideal_ph_max}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 10. Seasonal Crop Insights */}
+        <div className="lg:col-span-5">
+          <h2 className="text-lg font-bold text-agri-forest mb-4">{t.sections.seasonalInsights}</h2>
+          <div className="agri-card p-4">
+            <div className="flex gap-2 border-b border-agri-border pb-3">
+              {(["Kharif", "Rabi", "Zaid"] as const).map((tab) => (
+                <button
+                  type="button"
+                  key={tab}
+                  onClick={() => setSeasonTab(tab)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    seasonTab === tab
+                      ? "bg-agri-primary text-white"
+                      : "bg-agri-beige text-agri-ink hover:bg-agri-border"
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+            <div className="mt-3 space-y-3">
+              {seasonalMatches.length === 0 ? (
+                <p className="text-xs text-agri-subink py-4">
+                  Zaid summer short-duration crops include Watermelon, Mungbean, and Fodder Maize where borewell irrigation is assured.
+                </p>
+              ) : (
+                seasonalMatches.slice(0, 4).map((s) => (
+                  <div key={s.id} className="rounded-lg bg-agri-cream p-3 border border-agri-border">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold text-agri-forest">{s.crop_name}</span>
+                      <span className="text-[11px] font-medium text-agri-accent">{s.state}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-agri-subink">
+                      Sowing: <strong>{s.sowing_months}</strong> | Harvest: <strong>{s.harvesting_months}</strong>
+                    </p>
+                    <p className="mt-1 text-xs text-agri-ink">{s.practices}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
     </div>
   );
 };
