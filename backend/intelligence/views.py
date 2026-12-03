@@ -779,3 +779,161 @@ class PredictionLogViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = PredictionLog.objects.select_related("user", "model_version__ml_model").all()
     serializer_class = PredictionLogSerializer
     permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.ML_DATA_ADMIN)]
+
+
+class DashboardOverviewView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        user = request.user
+        role = user.primary_role
+        payload = {"role": role, "user_name": user.full_name}
+
+        if role == RoleCode.SUPER_ADMIN:
+            role_dist = list(
+                User.objects.values("user_roles__role__code").annotate(count=Count("id")).order_by("-count")
+            )
+            region_dist = list(FarmerProfile.objects.values("state").annotate(count=Count("id")).order_by("-count"))
+            payload["metrics"] = {
+                "total_users": User.objects.count(),
+                "active_farmers": FarmerProfile.objects.filter(user__is_active=True).count(),
+                "total_farms": Farm.objects.count(),
+                "total_predictions": (
+                    CropRecommendation.objects.count()
+                    + YieldPrediction.objects.count()
+                    + DiseaseDetection.objects.count()
+                ),
+                "pending_model_approvals": ModelVersion.objects.filter(status="PENDING_APPROVAL").count(),
+                "open_tickets": SupportTicket.objects.exclude(status="CLOSED").count(),
+                "datasets_count": Dataset.objects.count(),
+                "weather_api_mode": "LIVE" if settings.WEATHER_API_KEY else "DEMO_MODE",
+            }
+            payload["role_distribution"] = role_dist
+            payload["regional_distribution"] = region_dist
+            payload["recent_audit_logs"] = list(
+                AuditLog.objects.values("id", "actor_email", "actor_role", "action", "resource_type", "status", "created_at")[:8]
+            )
+            payload["pending_models"] = ModelVersionSerializer(
+                ModelVersion.objects.filter(status="PENDING_APPROVAL"), many=True
+            ).data
+
+        elif role == RoleCode.PLATFORM_ADMIN:
+            payload["metrics"] = {
+                "total_farmers": FarmerProfile.objects.count(),
+                "pending_verifications": FarmerProfile.objects.filter(verification_status="PENDING").count(),
+                "active_accounts": User.objects.filter(is_active=True).exclude(user_roles__role__code=RoleCode.SUPER_ADMIN).count(),
+                "inactive_accounts": User.objects.filter(is_active=False).count(),
+                "field_officers": User.objects.filter(user_roles__role__code=RoleCode.FIELD_OFFICER).count(),
+                "agronomists": User.objects.filter(user_roles__role__code=RoleCode.AGRONOMIST).count(),
+                "open_tickets": SupportTicket.objects.filter(status__in=["OPEN", "IN_PROGRESS"]).count(),
+            }
+
+        elif role == RoleCode.ML_DATA_ADMIN:
+            payload["metrics"] = {
+                "datasets": Dataset.objects.count(),
+                "model_versions": ModelVersion.objects.count(),
+                "deployed_models": ModelVersion.objects.filter(status="APPROVED_DEPLOYED").count(),
+                "pending_approvals": ModelVersion.objects.filter(status="PENDING_APPROVAL").count(),
+                "prediction_logs": PredictionLog.objects.count(),
+                "avg_latency_ms": round(float(PredictionLog.objects.aggregate(avg=Avg("latency_ms"))["avg"] or 0.0), 2),
+            }
+            payload["evaluations"] = get_evaluation_summary()
+
+        elif role == RoleCode.AGRONOMIST:
+            payload["metrics"] = {
+                "pending_crop_reviews": CropRecommendation.objects.filter(agronomist_validated=False).count(),
+                "disease_cases_to_review": DiseaseDetection.objects.filter(review_requested=True, agronomist_reviewed=False).count(),
+                "irrigation_reviews": IrrigationRecommendation.objects.filter(agronomist_reviewed=False).count(),
+                "published_advisories": Advisory.objects.filter(is_published=True).count(),
+            }
+
+        elif role == RoleCode.FIELD_OFFICER:
+            assigned = FarmAssignment.objects.filter(field_officer=user, is_active=True)
+            farmer_ids = assigned.values_list("farmer_id", flat=True)
+            payload["metrics"] = {
+                "assigned_farmers": farmer_ids.distinct().count(),
+                "assigned_farms": Farm.objects.filter(farmer_id__in=farmer_ids).count(),
+                "pending_farm_verifications": Farm.objects.filter(farmer_id__in=farmer_ids, verification_status="PENDING").count(),
+                "soil_records_count": SoilRecord.objects.filter(farm__farmer_id__in=farmer_ids).count(),
+                "inspections_submitted": FieldInspection.objects.filter(field_officer=user).count(),
+            }
+
+        elif role == RoleCode.MARKET_ANALYST:
+            payload["metrics"] = {
+                "total_markets": Market.objects.count(),
+                "price_records": CommodityPrice.objects.count(),
+                "commodities_tracked": CommodityPrice.objects.values("commodity").distinct().count(),
+                "latest_price_date": str(CommodityPrice.objects.aggregate(m=Max("price_date"))["m"] or ""),
+            }
+
+        else:  # FARMER
+            profile = FarmerProfile.objects.filter(user=user).first()
+            farms = Farm.objects.filter(farmer=profile) if profile else Farm.objects.none()
+            payload["metrics"] = {
+                "my_farms": farms.count(),
+                "soil_records": SoilRecord.objects.filter(farm__in=farms).count(),
+                "crop_recommendations": CropRecommendation.objects.filter(user=user).count(),
+                "yield_predictions": YieldPrediction.objects.filter(user=user).count(),
+                "disease_scans": DiseaseDetection.objects.filter(user=user).count(),
+                "irrigation_plans": IrrigationRecommendation.objects.filter(farm__in=farms).count(),
+                "unread_notifications": Notification.objects.filter(recipient=user, is_read=False).count(),
+                "verification_status": profile.verification_status if profile else "PENDING",
+            }
+            payload["recent_recommendations"] = CropRecommendationSerializer(
+                CropRecommendation.objects.filter(user=user)[:3], many=True
+            ).data
+
+        return Response(payload)
+
+
+class AnalyticsView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        state = request.query_params.get("state")
+        crop = request.query_params.get("crop")
+        season = request.query_params.get("season")
+
+        rec_qs = CropRecommendation.objects.all()
+        if request.user.has_role(RoleCode.FARMER):
+            rec_qs = rec_qs.filter(user=request.user)
+        if crop:
+            rec_qs = rec_qs.filter(top_crop__icontains=crop)
+        crop_dist = list(rec_qs.values("top_crop").annotate(count=Count("id")).order_by("-count")[:10])
+
+        dis_qs = DiseaseDetection.objects.all()
+        if request.user.has_role(RoleCode.FARMER):
+            dis_qs = dis_qs.filter(user=request.user)
+        disease_dist = list(dis_qs.values("possible_condition").annotate(count=Count("id")).order_by("-count")[:8])
+
+        mkt_qs = CommodityPrice.objects.select_related("market")
+        if state:
+            mkt_qs = mkt_qs.filter(market__state__icontains=state)
+        if crop:
+            mkt_qs = mkt_qs.filter(commodity__icontains=crop)
+        market_summary = list(
+            mkt_qs.values("commodity")
+            .annotate(avg_modal=Avg("modal_price_inr"), min_p=Min("min_price_inr"), max_p=Max("max_price_inr"))
+            .order_by("-avg_modal")[:10]
+        )
+
+        yp_qs = YieldPrediction.objects.all()
+        if request.user.has_role(RoleCode.FARMER):
+            yp_qs = yp_qs.filter(user=request.user)
+        if season:
+            yp_qs = yp_qs.filter(season__iexact=season)
+        yield_vs_hist = [
+            {
+                "crop": y.crop_name,
+                "predicted_t_ha": y.predicted_yield_t_per_ha,
+                "historical_t_ha": y.historical_regional_yield or 0,
+            }
+            for y in yp_qs[:12]
+        ]
+
+        return Response({
+            "crop_recommendation_distribution": crop_dist,
+            "disease_statistics": disease_dist,
+            "market_summary": market_summary,
+            "yield_comparison": yield_vs_hist,
+        })
