@@ -519,3 +519,59 @@ class NotificationViewSet(viewsets.ModelViewSet):
             details={"recipients": len(notifs), "role_filter": target_role or "ALL"},
         )
         return Response({"sent_count": len(notifs)}, status=201)
+
+
+class AdvisoryViewSet(viewsets.ModelViewSet):
+    serializer_class = AdvisorySerializer
+    filterset_fields = ["category", "crop_name", "state", "season", "is_announcement", "is_published"]
+    search_fields = ["title", "title_te", "summary", "content", "crop_name"]
+
+    def get_permissions(self):
+        if self.action in {"list", "retrieve"}:
+            return [AllowAny()]
+        return [require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.AGRONOMIST)()]
+
+    def get_queryset(self):
+        qs = Advisory.objects.select_related("author").all()
+        if not self.request.user.is_authenticated or not self.request.user.has_role(
+            RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.AGRONOMIST
+        ):
+            qs = qs.filter(is_published=True)
+        return qs
+
+    def perform_create(self, serializer):
+        obj = serializer.save(author=self.request.user)
+        log_audit_event(
+            self.request,
+            action="ADVISORY_CREATED",
+            resource_type="Advisory",
+            resource_id=str(obj.id),
+            details={"title": obj.title, "is_announcement": obj.is_announcement},
+        )
+
+
+class SupportTicketViewSet(viewsets.ModelViewSet):
+    serializer_class = SupportTicketSerializer
+    permission_classes = [IsAuthenticated]
+    filterset_fields = ["status", "priority"]
+    search_fields = ["subject", "description"]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN):
+            return SupportTicket.objects.select_related("created_by", "assigned_to").all()
+        return SupportTicket.objects.filter(Q(created_by=user) | Q(assigned_to=user))
+
+    def perform_create(self, serializer):
+        ticket = serializer.save(created_by=self.request.user)
+        log_audit_event(
+            self.request,
+            action="SUPPORT_TICKET_CREATED",
+            resource_type="SupportTicket",
+            resource_id=str(ticket.id),
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        if not request.user.has_role(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN):
+            return Response({"detail": "Only administrators can update ticket status."}, status=403)
+        return super().partial_update(request, *args, **kwargs)
