@@ -215,3 +215,100 @@ class FarmerProfileViewSet(viewsets.ModelViewSet):
             details={"status": status_val},
         )
         return Response(FarmerProfileSerializer(profile).data)
+
+
+class FarmViewSet(viewsets.ModelViewSet):
+    serializer_class = FarmSerializer
+    permission_classes = [
+        require_roles(
+            RoleCode.SUPER_ADMIN,
+            RoleCode.PLATFORM_ADMIN,
+            RoleCode.FIELD_OFFICER,
+            RoleCode.AGRONOMIST,
+            RoleCode.FARMER,
+        ),
+        IsFarmerOwnerOrAuthorizedStaff,
+    ]
+    filterset_fields = ["soil_type", "irrigation_type", "cultivation_status", "verification_status"]
+    search_fields = ["farm_name", "current_crop", "farmer__user__full_name", "farmer__district"]
+
+    def get_queryset(self):
+        return _get_accessible_farms(self.request.user)
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        if user.has_role(RoleCode.FARMER):
+            profile, _ = FarmerProfile.objects.get_or_create(
+                user=user, defaults={"state": user.state or "Telangana", "district": user.district or "Warangal"}
+            )
+            farm = serializer.save(farmer=profile)
+        else:
+            farmer_id = self.request.data.get("farmer")
+            if not farmer_id:
+                raise ValidationError("farmer ID is required when staff creates a farm.")
+            profile = FarmerProfile.objects.filter(id=farmer_id).first()
+            if not profile:
+                raise ValidationError("Invalid farmer ID.")
+            if user.has_role(RoleCode.FIELD_OFFICER):
+                is_assigned = FarmAssignment.objects.filter(
+                    field_officer=user, farmer=profile, is_active=True
+                ).exists()
+                if not is_assigned:
+                    raise PermissionDenied("You can only create farms for farmers assigned to you.")
+            farm = serializer.save(farmer=profile)
+        log_audit_event(self.request, action="FARM_CREATED", resource_type="Farm", resource_id=str(farm.id))
+
+    @action(
+        detail=True,
+        methods=["post"],
+        permission_classes=[require_roles(RoleCode.SUPER_ADMIN, RoleCode.PLATFORM_ADMIN, RoleCode.FIELD_OFFICER)],
+    )
+    def verify_farm(self, request, pk=None):
+        farm = self.get_object()
+        new_status = request.data.get("verification_status", "VERIFIED")
+        if new_status not in {"VERIFIED", "FLAGGED", "PENDING"}:
+            raise ValidationError("Invalid verification_status.")
+        farm.verification_status = new_status
+        farm.verified_by = request.user
+        farm.save(update_fields=["verification_status", "verified_by"])
+        Notification.objects.create(
+            recipient=farm.farmer.user,
+            title=f"Farm Verification: {farm.farm_name}",
+            message=f"Farm '{farm.farm_name}' has been marked {new_status} by {request.user.full_name}.",
+            category="ACCOUNT_VERIFICATION",
+            link="/app/farms",
+        )
+        log_audit_event(
+            request,
+            action="FARM_VERIFIED",
+            resource_type="Farm",
+            resource_id=str(farm.id),
+            details={"verification_status": new_status},
+        )
+        return Response(FarmSerializer(farm).data)
+
+    @action(detail=True, methods=["get"])
+    def export_report(self, request, pk=None):
+        farm = self.get_object()
+        fmt = request.query_params.get("format", "pdf").lower()
+        soil = farm.soil_records.first()
+        rows = [
+            ["Farm Name", farm.farm_name],
+            ["Farmer", farm.farmer.user.full_name],
+            ["Location", f"{farm.farmer.village}, {farm.farmer.mandal}, {farm.farmer.district}, {farm.farmer.state}"],
+            ["Area", f"{farm.farm_area} {farm.area_unit} ({farm.area_ha} ha)"],
+            ["Soil & Irrigation", f"{farm.soil_type} / {farm.irrigation_type} ({farm.water_availability})"],
+            ["Cultivation Status", f"{farm.cultivation_status} ({farm.current_crop or 'N/A'})"],
+            ["Verification", farm.verification_status],
+        ]
+        if soil:
+            rows.append(["Latest Soil NPK/pH", f"N={soil.nitrogen}, P={soil.phosphorus}, K={soil.potassium}, pH={soil.ph} ({soil.measurement_source})"])
+        if fmt == "csv":
+            return build_csv_response(f"farm_{farm.id}_profile.csv", ["Field", "Value"], rows)
+        return build_pdf_response(
+            f"farm_{farm.id}_profile.pdf",
+            f"Farm Profile Report — {farm.farm_name}",
+            f"Owner: {farm.farmer.user.full_name} | District: {farm.farmer.district}, {farm.farmer.state}",
+            ["Attribute", "Details"],
+            rows,
+        )
