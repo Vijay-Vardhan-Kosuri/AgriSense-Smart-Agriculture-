@@ -549,3 +549,20 @@ class FieldInspectionViewSet(viewsets.ModelViewSet):
             resource_type="FieldInspection",
             resource_id=str(obj.id),
         )
+
+
+class FarmingPlanViewSet(viewsets.ModelViewSet):
+    serializer_class = FarmingPlanSerializer
+    permission_classes = [require_roles(RoleCode.SUPER_ADMIN, RoleCode.FARMER)]
+
+    def get_queryset(self):
+        user = self.request.user
+        if user.has_role(RoleCode.SUPER_ADMIN):
+            return FarmingPlan.objects.select_related("farm", "farmer__user").all()
+        return FarmingPlan.objects.select_related("farm", "farmer__user").filter(farmer__user=user)
+
+    def perform_create(self, serializer):
+        farm = serializer.validated_data["farm"]
+        if farm.farmer.user != self.request.user and not self.request.user.has_role(RoleCode.SUPER_ADMIN):
+            raise PermissionDenied("You can only save farming plans for your own farms.")
+        serializer.save(farmer=farm.farmer)
