@@ -89,3 +89,21 @@ class RBACSecurityTestCase(APITestCase):
         )
         self.assertEqual(sa_approve.status_code, 200)
         self.assertEqual(sa_approve.data["status"], "APPROVED_DEPLOYED")
+
+    def test_farmer_and_field_officer_data_isolation(self):
+        farmer1 = self._login("farmer@agrisense.local", "AgriFarmer@2026")
+        farmer2 = self._login("farmer2@agrisense.local", "AgriFarmer@2026")
+        officer = self._login("fieldofficer@agrisense.local", "AgriField@2026")
+
+        f2_farm = Farm.objects.get(farm_name="Tenali Chilli Block")
+        f1_farm = Farm.objects.get(farm_name="Madannapet Black Cotton Plot")
+
+        self.assertEqual(farmer1.get(f"/api/agriculture/farms/{f2_farm.id}/").status_code, 404)
+        self.assertEqual(farmer2.get(f"/api/agriculture/farms/{f1_farm.id}/").status_code, 404)
+
+        officer_farms = officer.get("/api/agriculture/farms/")
+        self.assertEqual(officer_farms.status_code, 200)
+        farm_names = [f["farm_name"] for f in officer_farms.data["results"]]
+        self.assertIn("Madannapet Black Cotton Plot", farm_names)
+        self.assertNotIn("Tenali Chilli Block", farm_names)
+        self.assertEqual(officer.get(f"/api/agriculture/farms/{f2_farm.id}/").status_code, 404)
